@@ -1,0 +1,253 @@
+"""Loopback Deriv protocol peer. Every credential, quote and position here is synthetic."""
+
+import asyncio
+import itertools
+import json
+import time
+from collections import defaultdict
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from jsonschema import Draft4Validator
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
+
+from config import Settings
+from deriv_auth import parse_credentials
+from deriv_oauth_and_ws import DerivSession
+from deriv_wire import Pacer, Wire
+
+REDIRECT = "https://other.invalid/return?acct7=cr2&token7=real-test&cur7=eur&acct3=vrtc1&token3=demo-test&cur3=usd"
+ROWS = [
+    {"loginid": a, "currency": c, "is_virtual": v, "is_disabled": 0, "account_category": "trading"}
+    for a, c, v in [("VRTC1", "USD", 1), ("CR2", "EUR", 0), ("MF3", "GBP", 0)]
+]
+
+
+class Exchange:
+    def __init__(self):
+        self.requests = []
+        self.by_socket = {}
+        self.subs = defaultdict(dict)
+        self.cash = {"VRTC1": 1000, "CR2": 25, "MF3": 100, "DOT44": 55}
+        self.positions = defaultdict(dict)
+        self.journal = defaultdict(list)
+        self.ids = itertools.count(901)
+        self.drop_buy_ack = False
+        self.scopes = ["read", "trade", "trading_information"]
+        self.spot_time = None
+
+    async def dial(self, url, pacer, timeout):
+        u = urlsplit(url)
+        path = "/"
+        if u.path.endswith("/demo"):
+            assert u.hostname == "api.derivws.com" and "otp" in parse_qs(u.query)
+            path = "/DOT44"
+        else:
+            assert u.hostname == "ws.derivws.com" and u.path == "/websockets/v3"
+            assert parse_qs(u.query)["app_id"] == ["123"]
+        return await Wire.open(self.base + path, pacer, timeout)
+
+    async def peer(self, ws):
+        aid = "DOT44" if ws.request.path == "/DOT44" else None
+        self.by_socket[ws] = aid
+        try:
+            async for raw in ws:
+                msg = json.loads(raw)
+                op, rid = next(iter(msg)), msg["req_id"]
+                self.requests.append((aid, msg))
+                frame = {"msg_type": op, "req_id": rid, "echo_req": msg}
+                if msg.get("subscribe"):
+                    sid = f"{rid:032x}"
+                    self.subs[ws][sid] = op, rid
+                    frame["subscription"] = {"id": sid}
+                if op == "authorize":
+                    aid = {"real-test": "CR2", "demo-test": "VRTC1"}.get(msg[op])
+                    self.by_socket[ws] = aid
+                    if not aid:
+                        frame["error"] = {
+                            "code": "InvalidToken",
+                            "message": "Secret should not be forwarded: " + msg[op],
+                        }
+                    else:
+                        row = next(r for r in ROWS if r["loginid"] == aid)
+                        frame[op] = {
+                            **row,
+                            "balance": self.cash[aid],
+                            "account_list": ROWS,
+                            "scopes": self.scopes,
+                        }
+                elif op == "account_list":
+                    frame[op] = ROWS
+                elif op == "balance":
+                    frame[op] = {
+                        "balance": self.cash[aid],
+                        "currency": "EUR" if aid == "CR2" else "USD",
+                        "loginid": aid,
+                    }
+                    if msg.get("account") == "all":
+                        frame[op]["accounts"] = {
+                            r["loginid"]: {"balance": self.cash[r["loginid"]]} for r in ROWS
+                        }
+                elif op == "transaction" or (
+                    op == "proposal_open_contract" and not msg.get("contract_id")
+                ):
+                    continue  # no immediate acknowledgement on an idle account
+                elif op == "portfolio":
+                    frame[op] = {"contracts": list(self.positions[aid].values())}
+                elif op == "statement":
+                    frame[op] = {"transactions": list(reversed(self.journal[aid]))}
+                elif op == "ping":
+                    frame[op] = "pong"
+                elif op == "active_symbols":
+                    key = "underlying_symbol" if aid == "DOT44" else "symbol"
+                    frame[op] = [{key: s} for s in ("R_100", "frxEURUSD", "CLOSED")]
+                elif op == "contracts_for":
+                    if msg[op] == "CLOSED":
+                        frame["error"] = {"code": "MarketIsClosed"}
+                    else:
+                        rows = [{"contract_type": "CALL"}]
+                        if msg[op] == "R_100":
+                            rows.append(
+                                {
+                                    "contract_type": "NOTOUCH",
+                                    "min_contract_duration": "60s",
+                                    "barriers": 1,
+                                }
+                            )
+                        frame[op] = {"available": rows}
+                elif op == "proposal":
+                    assert msg["contract_type"] == "NOTOUCH"
+                    frame[op] = {
+                        "id": f"{next(self.ids):032x}",
+                        "ask_price": msg["amount"],
+                        "payout": "1.45",
+                        "spot_time": self.spot_time or int(time.time()),
+                    }
+                elif op == "buy":
+                    cid = await self.open_position(aid)
+                    if self.drop_buy_ack:
+                        await ws.close()
+                        break
+                    frame[op] = {"contract_id": cid, "buy_price": msg["price"]}
+                elif op == "proposal_open_contract":
+                    row = self.positions[aid].get(msg["contract_id"])
+                    if row:
+                        frame[op] = row
+                    else:
+                        frame["error"] = {"code": "InvalidContractID"}
+                elif op == "sell":
+                    await self.close_position(aid, msg[op])
+                    frame[op] = {"contract_id": msg[op], "sold_for": 1.2}
+                elif op == "forget":
+                    frame[op] = int(self.subs[ws].pop(msg[op], None) is not None)
+                else:
+                    raise AssertionError(f"Unexpected request kind: {op}")
+                await ws.send(json.dumps(frame))
+        except ConnectionClosed:
+            pass
+        finally:
+            self.by_socket.pop(ws, None)
+            self.subs.pop(ws, None)
+
+    async def push(self, aid, op, value):
+        for ws, account in list(self.by_socket.items()):
+            if account == aid:
+                for sid, (kind, rid) in list(self.subs[ws].items()):
+                    if op == kind:
+                        await ws.send(
+                            json.dumps(
+                                {
+                                    "msg_type": op,
+                                    "subscription": {"id": sid},
+                                    "req_id": rid,
+                                    op: value,
+                                }
+                            )
+                        )
+
+    async def _tx(self, aid, cid, action):
+        row = {
+            "transaction_id": next(self.ids),
+            "contract_id": cid,
+            "action": action,
+            "transaction_time": int(time.time()),
+            "amount": -1 if action == "buy" else 1.2,
+        }
+        self.journal[aid].append({**row, "action_type": action})
+        self.cash[aid] += row["amount"]
+        await self.push(aid, "transaction", row)
+        await self.push(aid, "balance", {"balance": self.cash[aid], "loginid": aid})
+
+    async def open_position(self, aid, kind="NOTOUCH"):
+        cid = next(self.ids)
+        row = self.positions[aid][cid] = {
+            "contract_id": cid,
+            "contract_type": kind,
+            "status": "open",
+            "is_valid_to_sell": 1,
+            "is_sold": 0,
+            "bid_price": 1.2,
+        }
+        await self._tx(aid, cid, "buy")
+        await self.push(aid, "proposal_open_contract", row)
+        return cid
+
+    async def close_position(self, aid, cid):
+        row = self.positions[aid].pop(cid)
+        await self._tx(aid, cid, "sell")
+        await self.push(aid, "proposal_open_contract", {**row, "status": "sold", "is_sold": 1})
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--v3-schemas", type=Path, help="Official binary-com/websockets config/v3 directory"
+    )
+    parser.addoption(
+        "--options-schemas", type=Path, help="Official deriv-api-schemas schemas directory"
+    )
+
+
+@pytest.fixture
+async def exchange(request):
+    e = Exchange()
+    async with serve(e.peer, "127.0.0.1", 0) as server:
+        e.base = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        yield e
+    # Optional wire audit against pinned upstream schemas, without fetching during tests.
+    validators = {}
+    for aid, msg in e.requests:
+        modern = aid == "DOT44"
+        root = request.config.getoption("--options-schemas" if modern else "--v3-schemas")
+        if root:
+            op = next(iter(msg))
+            file = root / (op + "_request.schema.json") if modern else root / op / "send.json"
+            if file not in validators:
+                validators[file] = Draft4Validator(json.loads(file.read_text()))
+            validators[file].validate(msg)
+
+
+@pytest.fixture
+async def open_session(exchange):
+    sessions = []
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(500))
+    ) as http:
+
+        async def create(creds=REDIRECT, **kwargs):
+            cfg = Settings(deriv_app_id="123", **kwargs)
+            s = DerivSession(cfg, http, dial=exchange.dial, pacer=Pacer(10_000))
+            sessions.append(s)
+            await s.login(parse_credentials(creds))
+            return s
+
+        yield create
+        await asyncio.gather(*(s.close() for s in sessions))
+
+
+async def until(predicate, seconds=4):
+    async with asyncio.timeout(seconds):
+        while not predicate():
+            await asyncio.sleep(0.005)

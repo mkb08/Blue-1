@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="referrer" content="no-referrer" />
+    <title>NOTOUCH — Account console</title>
+    <link rel="stylesheet" href="/console/session.css" />
+    <script defer src="/console/session.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <a class="brand" href="/" aria-label="NOTOUCH home"
+          ><svg viewBox="0 0 34 32" aria-hidden="true">
+            <path d="M2 27V7l12 15V4m6 24V9l12 15V4" /></svg
+          >NOTOUCH</a
+        ><span class="division">Research syndicate</span
+        ><span class="terminal">OPERATIONS TERMINAL <b>01</b></span>
+      </div>
+    </header>
+    <main>
+      <div class="kicker">
+        <span></span> INFRASTRUCTURE &nbsp;/&nbsp; ACCOUNT GATEWAY
+      </div>
+      <div class="intro">
+        <div>
+          <h1>Account console<span>.</span></h1>
+          <p>Your Deriv sessions, balances and positions in one place.</p>
+        </div>
+        <div class="clock">
+          <small>UNIVERSAL TIME</small><time id="utc">— UTC</time>
+        </div>
+      </div>
+      <div role="alert" id="notice" hidden></div>
+      <div class="grid">
+        <section class="panel access">
+          <div class="eyebrow">01 &nbsp;/&nbsp; ACCESS</div>
+          <h2>Deriv connection</h2>
+          <p id="access-note">
+            Authorise with Deriv to mirror your accounts. This console does not
+            place orders.
+          </p>
+          <a class="primary" href="/auth/login" id="signin"
+            >Sign in with Deriv <span aria-hidden="true">↗</span></a
+          ><button id="logout" class="secondary" hidden>
+            Disconnect session
+          </button>
+          <details>
+            <summary>Paste redirect URL or token</summary>
+            <form id="paste">
+              <label for="credential">OAuth redirect URL / token fallback</label
+              ><input
+                type="password"
+                id="credential"
+                autocomplete="off"
+                spellcheck="false"
+                required
+                maxlength="32768"
+              /><button class="secondary" type="submit">
+                Connect securely →</button
+              ><small>Kept only in this server session’s memory.</small>
+            </form>
+          </details>
+          <div class="facts">
+            <div><small>PROTOCOL</small><strong id="protocol">—</strong></div>
+            <div><small>ORDER ACCESS</small><strong id="mode">—</strong></div>
+          </div>
+        </section>
+        <section class="panel mirror">
+          <div class="eyebrow">02 &nbsp;/&nbsp; DIRECTORY</div>
+          <div class="section-title">
+            <h2>Linked accounts</h2>
+            <span class="badge" id="status">Not connected</span>
+          </div>
+          <p>
+            Select an authorised account to change the active position mirror.
+          </p>
+          <div id="accounts">
+            <div class="empty">
+              <b>No account linked</b
+              ><span>Sign in to load your real and demo accounts.</span>
+            </div>
+          </div>
+          <div class="strip">
+            <small>ACTIVE ACCOUNT</small><strong id="active">—</strong
+            ><small>PING</small><strong id="ping">—</strong>
+          </div>
+        </section>
+      </div>
+      <section class="panel ledger">
+        <div class="eyebrow">03 &nbsp;/&nbsp; BROKER FEED</div>
+        <div class="section-title">
+          <h2>Account ledger</h2>
+          <div class="tabs" role="group" aria-label="Ledger view">
+            <button id="positions" aria-pressed="true">Positions</button
+            ><button id="transactions" aria-pressed="false">
+              Transactions
+            </button>
+          </div>
+        </div>
+        <div id="ledger" aria-live="polite"></div>
+      </section>
+      <footer>
+        <span>NOTOUCH &nbsp; / &nbsp; RESEARCH INFRASTRUCTURE</span
+        ><span>PHASE 01 · SESSION LAYER</span>
+      </footer>
+    </main>
+  </body>
+</html>

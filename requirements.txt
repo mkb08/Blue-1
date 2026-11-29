@@ -1,0 +1,8 @@
+fastapi>=0.118,<1
+uvicorn>=0.35,<1
+websockets>=15,<17
+httpx>=0.28,<0.29
+pydantic>=2.11,<3
+python-dotenv>=1.1,<2
+simplejson>=3.20,<4
+jsonschema[format-nongpl]>=4.24,<5

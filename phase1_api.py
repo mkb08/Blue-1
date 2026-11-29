@@ -1,0 +1,305 @@
+"""Single-worker session console. Run `python -m phase1_api`; no orders over HTTP."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+import time
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from config import Settings
+from deriv_auth import LoginAttempt, parse_credentials
+from deriv_oauth_and_ws import DerivSession
+from deriv_wire import BrokerError, Pacer
+
+STATIC = Path(__file__).parent / "console"
+COOKIE = "nt_session"
+
+
+class CallbackLogFilter(logging.Filter):
+    def filter(self, record):
+        # Also protect users who run uvicorn from the CLI with access logs on.
+        a = record.args
+        if (
+            isinstance(a, tuple)
+            and len(a) == 5
+            and isinstance(a[2], str)
+            and "/auth/callback" in a[2]
+        ):
+            record.args = (*a[:2], "/auth/callback", *a[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(CallbackLogFilter())
+
+
+@dataclass(repr=False)
+class Browser:
+    expires: float
+    pending: LoginAttempt | None = None
+    broker: DerivSession | None = None
+    notice: str | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    event: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def changed(self):
+        self.event.set()
+        self.event = asyncio.Event()
+
+
+def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> FastAPI:
+    cfg = cfg or Settings.load()
+    sessions: dict[str, Browser] = {}
+    pacer = Pacer(cfg.ws_requests_per_second)
+
+    async def retire(sid):
+        s = sessions.pop(sid, None)
+        if s:
+            s.changed()
+            async with s.lock:
+                s.pending = None
+                if s.broker:
+                    await s.broker.close()
+                    s.broker = None
+
+    async def reap():
+        while True:
+            await asyncio.sleep(15)
+            await asyncio.gather(
+                *(retire(k) for k, s in list(sessions.items()) if s.expires <= time.monotonic())
+            )
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with httpx.AsyncClient(timeout=cfg.ws_timeout_s, trust_env=False) as http:
+            app.state.http = http
+            janitor = asyncio.create_task(reap())
+            try:
+                yield
+            finally:
+                janitor.cancel()
+                with suppress(asyncio.CancelledError):
+                    await janitor
+                await asyncio.gather(*(retire(k) for k in tuple(sessions)))
+
+    app = FastAPI(
+        title="NOTOUCH · Phase 1",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    def lookup(req, create=False):
+        sid = req.cookies.get(COOKIE)
+        s = sessions.get(sid)
+        if not s or time.monotonic() >= s.expires:
+            if not create:
+                raise HTTPException(401, "Session expired. Reload and sign in again.")
+            if len(sessions) >= 128:
+                raise HTTPException(503, "Session capacity reached. Try again later.")
+            sid = secrets.token_urlsafe(32)
+            s = sessions[sid] = Browser(time.monotonic() + cfg.session_ttl_s)
+        return sid, s
+
+    def cookie(response, sid):
+        response.set_cookie(
+            COOKIE,
+            sid,
+            max_age=cfg.session_ttl_s,
+            httponly=True,
+            samesite="lax",
+            secure=cfg.public_origin.startswith("https://"),
+            path="/",
+        )
+        return response
+
+    def snapshot(s):
+        return {
+            "protocol": cfg.deriv_mode,
+            "execution_mode": cfg.execution_mode,
+            "login_configured": bool(
+                cfg.deriv_app_id if cfg.deriv_mode == "v3" else cfg.deriv_client_id
+            ),
+            "notice": s.notice,
+            "mirror": s.broker.snapshot() if s.broker else None,
+        }
+
+    async def body(req):
+        if req.headers.get("origin") != cfg.public_origin:
+            raise HTTPException(403, "Request origin does not match PUBLIC_ORIGIN.")
+        if req.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise HTTPException(415, "Send a JSON object.")
+        raw = bytearray()
+        async for chunk in req.stream():
+            if len(raw) + len(chunk) > 40_000:
+                raise HTTPException(413, "Request too large.")
+            raw.extend(chunk)
+        try:
+            value = json.loads(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            raise HTTPException(400, "Invalid JSON.") from None
+        if not isinstance(value, dict):
+            raise HTTPException(400, "Expected a JSON object.")
+        return value
+
+    @app.middleware("http")
+    async def privacy(req, call_next):
+        response = await call_next(req)
+        response.headers.update(
+            {
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'",
+            }
+        )
+        return response
+
+    @app.get("/")
+    async def home(req: Request):
+        sid, _ = lookup(req, create=True)
+        return cookie(FileResponse(STATIC / "session.html"), sid)
+
+    @app.get("/api/state")
+    async def state(req: Request):
+        _, s = lookup(req)
+        return snapshot(s)
+
+    @app.get("/auth/login")
+    async def login(req: Request):
+        sid, s = lookup(req, create=True)
+        async with s.lock:
+            attempt = LoginAttempt()
+            try:
+                url = attempt.url(cfg)
+            except BrokerError as err:
+                s.notice = str(err)
+                return cookie(RedirectResponse("/", 303), sid)
+            s.pending, s.notice = attempt, None
+        return cookie(RedirectResponse(url, 303), sid)
+
+    async def authenticate(req, text, automatic):
+        sid, s = lookup(req)
+        async with s.lock:
+            # Recheck after acquiring the lock: another tab may have rotated this cookie.
+            lookup(req)
+            new = None
+            attempt, s.pending = s.pending, None  # single-use, including malformed callbacks
+            try:
+                creds = parse_credentials(text)
+                if automatic or creds.code:
+                    if not attempt or creds.raw:
+                        raise BrokerError(
+                            "No matching sign-in in this browser. Start again or use the paste form."
+                        )
+                    attempt.verify(creds.state)
+                new = broker_factory(cfg, req.app.state.http, pacer=pacer, changed=s.changed)
+                await new.login(creds, attempt)
+                if sessions.get(sid) is not s or time.monotonic() >= s.expires:
+                    raise BrokerError("Session expired during sign-in.")
+            except (BrokerError, KeyError, ValueError, TypeError) as err:
+                if new:
+                    await new.close()
+                s.notice = (
+                    str(err)
+                    if isinstance(err, BrokerError)
+                    else "Deriv returned an invalid account response."
+                )
+                s.changed()
+                if automatic:
+                    return RedirectResponse("/", 303)  # always remove credential-bearing query
+                return JSONResponse({"detail": s.notice}, status_code=400)
+            old = s.broker
+            s.broker, s.notice = new, None
+            sessions.pop(sid, None)
+            sid = secrets.token_urlsafe(32)  # rotate opaque session id after authentication
+            sessions[sid] = s
+            s.expires = time.monotonic() + cfg.session_ttl_s
+            s.changed()
+            if old:
+                await old.close()
+            return cookie(
+                RedirectResponse("/", 303) if automatic else JSONResponse({"ok": True}), sid
+            )
+
+    @app.get("/auth/callback")
+    async def callback(req: Request):
+        try:
+            return await authenticate(req, req.url.query, True)
+        except HTTPException as err:
+            if err.status_code != 401:
+                raise
+            sid, s = lookup(req, create=True)
+            s.notice = "Sign-in session missing or expired. Start sign-in again in this browser."
+            return cookie(RedirectResponse("/", 303), sid)
+
+    @app.post("/auth/fallback")
+    async def fallback(req: Request):
+        data = await body(req)
+        if set(data) != {"value"} or not isinstance(data["value"], str):
+            raise HTTPException(400, "Supply one redirect URL or token.")
+        return await authenticate(req, data["value"], False)
+
+    @app.post("/api/switch")
+    async def switch(req: Request):
+        data = await body(req)
+        _, s = lookup(req)
+        async with s.lock:
+            lookup(req)
+            if not s.broker:
+                raise HTTPException(401, "Sign in first.")
+            try:
+                if not isinstance(data.get("account_id"), str):
+                    raise BrokerError("Select an authorised account.")
+                await s.broker.switch(data["account_id"])
+            except BrokerError as err:
+                raise HTTPException(409, str(err)) from None
+        return {"ok": True}
+
+    @app.post("/auth/logout")
+    async def logout(req: Request):
+        await body(req)
+        sid, _ = lookup(req)
+        await retire(sid)
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(COOKIE, path="/")
+        return response
+
+    @app.websocket("/ws")
+    async def mirror(ws: WebSocket):
+        sid = ws.cookies.get(COOKIE)
+        s = sessions.get(sid)
+        if not s or ws.headers.get("origin") != cfg.public_origin or time.monotonic() >= s.expires:
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        try:
+            while sessions.get(sid) is s and time.monotonic() < s.expires:
+                changed = s.event
+                await ws.send_json(snapshot(s))
+                # Coalesce UI paints, not broker updates. A periodic snapshot also detects dead peers.
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(changed.wait(), 10)
+                await asyncio.sleep(0.1)
+            await ws.close(code=1008)
+        except (WebSocketDisconnect, OSError):
+            return
+
+    app.mount("/console", StaticFiles(directory=STATIC), name="console")
+    return app
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(create_app(), host="0.0.0.0", port=8000, access_log=False)
