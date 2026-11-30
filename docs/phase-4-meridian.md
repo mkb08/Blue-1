@@ -79,6 +79,20 @@ The Phase 2 collector remains the authority on official settlements and delayed 
 
 The build allowlists `index.html`, `desk.css`, `desk.js`, `icons.svg`, `meridian.svg`, `replay.json`, `runtime.json`. It refuses unexpected outputs instead of publishing an arbitrary directory. For deployment, scope **both** the team and the newly verified project ID; do not rely on a local `.vercel` link or an existing deployment ID. On a name conflict or source-access error, stop. Do not update/rename another project, redeploy the older app, or change its environment. The local and hosted replay builds do not need a Deriv OAuth callback. Register a new callback only for the private worker origin.
 
+### First-release status and handoff
+
+The dedicated **`meridian-m5-blue1` project was created and its identity verified**. Its Vercel-provided hostname is reserved; the last production attempt did **not** create a deployment. The connector reported that Vercel did not receive the required first-deployment `projectSettings` object, including on the file-upload path. No other Vercel project was used as a fallback. Do not treat a reserved hostname as a live dashboard.
+
+To submit the tested revision from your own signed-in Vercel CLI (v68 with `vercel api`), use a checkout containing commit `e85ed1ff7f6ba86e23039893ca41b454636f9d59` and the handoff script on this branch. First run `vercel login` locally if needed. No access token belongs in code or chat.
+
+```sh
+python -m scripts.publish_meridian                 # dry run, no network
+python -m scripts.publish_meridian --publish \
+  --team "$VERIFIED_TEAM_ID" --project "$VERIFIED_PROJECT_ID"
+```
+
+The helper reads **nine named source files from the tested Git commit** (not from your working tree), never links the checkout, and uses the native API through the authenticated CLI. It verifies both IDs, name, static build settings, the single Vercel-provided hostname and an empty deployment history before submitting exactly once with an explicit `projectSettings` object. It does not create projects, copy environment variables, modify domains or start a worker. After submission, confirm **READY** in this project's Deployments tab and confirm `/runtime.json` says `archive` before sharing the URL. If there is an error or a deployment already exists, inspect that project; do not switch to the older application.
+
 ## Acceptance checks
 
 - `pytest -q` exercises the warm, measured two-asset fixture, honest 20-role consensus and real protocol messages against a **loopback** broker. It covers acknowledgement and confirmed linkage, guardian minimum bid, repricing/post-pacing races, missed deadlines, same-terms/wrong-ID proposals, session/model fences, one-attempt slots, daily cap, unresolved restart, private-account isolation, research-socket reconnect and the static build allowlist. Official schema flags are documented in the [README](../README.md#verification).
