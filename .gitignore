@@ -19,3 +19,7 @@ var/
 
 # Staged allowlisted replay frontend only; rebuilt on Vercel.
 terminal/public/
+
+# Only the small public, phone-downloadable ZIP is distributed on this branch.
+/downloads/*
+!/downloads/Meridian-M5-Replay.zip

@@ -4,6 +4,17 @@
 
 ## Try the replay first
 
+**If the preview says “Sandbox not found”:** that message is from the preview gateway, before the dashboard loads. [Download the standalone replay](https://github.com/mkb08/Blue-1/raw/refs/heads/arena/d76fd6dd-blue-1/downloads/Meridian-M5-Replay.zip). On Android, open **Files → Downloads**, extract the ZIP, then open `Meridian-M5-Replay.html` with a browser rather than a document viewer. If you already have the HTML from Arena, skip extraction. The first view is **Market overview → Synthetic replay**, with R_25 selected. No login, server, connection to a worker or internet access is needed after download.
+
+The ZIP contains one file: the same interface, icons and synthetic tape as the static build, inlined for mobile browsers that block sibling file reads. Its document policy disallows all fetch and WebSocket connections. It is a download on this branch, **not another deployment**. To reproduce the download from the repository root:
+
+```sh
+node scripts/export_meridian_replay.mjs
+python -m zipfile -c downloads/Meridian-M5-Replay.zip downloads/Meridian-M5-Replay.html
+```
+
+To serve just the seven normal static assets instead:
+
 ```sh
 node terminal/build.mjs
 python -m http.server 8080 --bind 127.0.0.1 --directory terminal/public
@@ -96,5 +107,5 @@ The helper reads **nine named source files from the tested Git commit** (not fro
 ## Acceptance checks
 
 - `pytest -q` exercises the warm, measured two-asset fixture, honest 20-role consensus and real protocol messages against a **loopback** broker. It covers acknowledgement and confirmed linkage, guardian minimum bid, repricing/post-pacing races, missed deadlines, same-terms/wrong-ID proposals, session/model fences, one-attempt slots, daily cap, unresolved restart, private-account isolation, research-socket reconnect and the static build allowlist. Official schema flags are documented in the [README](../README.md#verification).
-- Optional offline Chromium smoke: install `playwright-core` in a development environment and set `BROWSER_EXECUTABLE` to your Chromium binary, then `node tests/browser/meridian.cjs`. Every HTTP/WS response is local test data. It checks the mobile replay, chart/clock controls, matrix, chat, model inspection, and desktop account switch, observation controls and pushed balances under the static CSP.
+- Optional Chromium smoke: install `playwright-core` in a development environment and set `BROWSER_EXECUTABLE` to your Chromium binary. `node tests/browser/meridian.cjs` checks the mobile archive and a mocked desktop worker. To exercise the **actual** file and server too, after exporting and starting the static server run `node tests/browser/meridian.cjs downloads/Meridian-M5-Replay.html http://127.0.0.1:8080`. The file runs with networking disabled; the loopback server must supply the real index, icons, scripts, runtime and tape. Neither path contacts an account. A passing loopback test does **not** verify an external preview gateway.
 - For actual operator acceptance leave execution **off**. Check balance/currency, timestamps and official external Demo positions against Deriv, interrupt/recover the data connection, switch accounts, sign out and confirm the worker stops. Only a dedicated persistent host can establish real throughput/latency and durable operation. The automated tests do not sign in to a live account, call a provider model, validate a profitable strategy, or move money.

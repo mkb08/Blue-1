@@ -4,6 +4,10 @@
 
 ## Open Meridian M5
 
+**On a phone or without a server:** [download the offline replay (ZIP)](https://github.com/mkb08/Blue-1/raw/refs/heads/arena/d76fd6dd-blue-1/downloads/Meridian-M5-Replay.zip), extract it, and open **`Meridian-M5-Replay.html`** in a web browser. The chart, playback and war room work without the Arena preview link or an account. This is a file download, not a live Vercel deployment.
+
+**To serve the replay locally:**
+
 ```sh
 # Static replay: no dependencies beyond Node and Python, no credentials
 node terminal/build.mjs

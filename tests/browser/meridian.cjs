@@ -1,8 +1,9 @@
-// Optional browser acceptance. All HTTP and WS traffic is fulfilled locally;
-// no deployed URL, account credential, provider or live broker is contacted.
+// Optional browser acceptance. The worker is always simulated. Extra arguments
+// exercise the actual archive: a local HTML file (offline) or a loopback static server.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright-core");
 const root = path.join(__dirname, "../../terminal");
 const read = (n) => fs.readFileSync(path.join(root, n));
@@ -18,8 +19,22 @@ async function main() {
   });
   const errors = [];
   try {
-    for (const live of [false, true]) {
+    const extra = process.argv
+      .slice(2)
+      .map((arg) =>
+        /^http:\/\/127\.0\.0\.1:\d+\/?$/.test(arg)
+          ? new URL(arg)
+          : pathToFileURL(path.resolve(arg)),
+      );
+    for (const target of ["archive", "worker", ...extra]) {
+      const mocked = typeof target === "string";
+      const url = mocked ? new URL("http://meridian.test/") : target;
+      const file = url.protocol === "file:";
+      const live = target === "worker";
       const ctx = await browser.newContext({
+        offline: file,
+        isMobile: !live,
+        hasTouch: !live,
         viewport: live
           ? { width: 1340, height: 900 }
           : { width: 390, height: 844 },
@@ -78,15 +93,22 @@ async function main() {
           positions: [],
         },
       };
-      await p.routeWebSocket("**/ws", (ws) => {
-        assert(live);
+      await p.routeWebSocket("**/*", (ws) => {
+        assert(live && ws.url() === "ws://meridian.test/ws");
         pushed = ws;
         ws.send(JSON.stringify(snap));
       });
+      p.on("request", (req) => {
+        if (file && req.url() !== url.href && !req.url().startsWith("data:"))
+          errors.push(
+            `Standalone file requested another resource: ${req.url()}`,
+          );
+      });
       await p.route("**/*", async (r) => {
         const u = new URL(r.request().url());
-        if (u.origin !== "http://meridian.test")
-          throw Error("Unexpected external request");
+        if (file && u.href === url.href) return r.continue();
+        if (file || u.origin !== url.origin)
+          throw Error("Unexpected request: " + u.href);
         const uri = u.pathname;
         events.push(uri);
         if (live) {
@@ -138,6 +160,7 @@ async function main() {
           ].includes(name),
           `Unexpected ${name}`,
         );
+        if (!mocked) return r.continue();
         return r.fulfill({
           headers: {
             "Content-Security-Policy": csp,
@@ -152,12 +175,21 @@ async function main() {
           body: read(name),
         });
       });
-      await p.goto("http://meridian.test/");
+      await p.goto(url.href);
       await p.waitForSelector("#trace");
       const button = (a) =>
         p.locator(`button[data-action="${a}"]:visible`).last();
       if (!live) {
         assert.match(await p.locator("#mode").innerText(), /synthetic replay/i);
+        assert.equal(await p.locator("#symbol").inputValue(), "R_25");
+        assert.match(await p.locator("#page").innerText(), /Stand aside/);
+        assert(
+          await p
+            .locator(".metric-title use")
+            .first()
+            .evaluate((el) => el.getBBox().width > 0),
+          "The icon sprite must render, including on file://",
+        );
         assert(
           await p.evaluate(
             () => document.documentElement.scrollWidth <= innerWidth,
@@ -201,6 +233,12 @@ async function main() {
         await button("close").click();
         await p.locator("#filter").selectOption("priced");
         await button("menu").click();
+        await p.locator("[data-nav=positions]").click();
+        assert.match(
+          await p.locator("#page").innerText(),
+          /No account connected/,
+        );
+        await button("menu").click();
         await p.locator("[data-nav=learning]").click();
         await button("model").click();
         await button("close").click();
@@ -235,9 +273,18 @@ async function main() {
           .waitFor();
         assert(events.includes("/api/desk/live"));
       }
+      if (!mocked && !file) {
+        assert(
+          events.includes("/replay.json") && events.includes("/runtime.json"),
+        );
+      }
       await ctx.close();
+      assert.deepEqual(errors, []);
+      if (!mocked)
+        console.log(
+          `Passed: ${file ? "offline file" : "served replay"} ${url.href}`,
+        );
     }
-    assert.deepEqual(errors, []);
     console.log(
       "Passed: mobile archive, all five views, replay controls, chat/matrix/model inspection, isolated operator controls, WS balance updates and account switch.",
     );

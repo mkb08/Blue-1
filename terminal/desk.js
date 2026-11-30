@@ -1,5 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id),
+  embeddedTape = $("meridian-offline-tape"),
+  iconPrefix = embeddedTape ? "#m5-icon-" : "/icons.svg#",
   esc = (v) =>
     String(v ?? "—").replace(
       /[&<>"']/g,
@@ -12,7 +14,8 @@ const $ = (id) => document.getElementById(id),
           "'": "&#39;",
         })[c],
     ),
-  icon = (id) => `<svg aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`,
+  icon = (id) =>
+    `<svg aria-hidden="true"><use href="${iconPrefix}${id}"/></svg>`,
   txt = (v) => String(v ?? "unknown").replaceAll("_", " "),
   num = (n, d = 2) =>
     n == null
@@ -988,11 +991,15 @@ window.addEventListener("pageshow", (e) => {
 });
 (async () => {
   try {
-    state.tape = await jsonReq("/replay.json");
+    state.tape = embeddedTape
+      ? JSON.parse(embeddedTape.textContent)
+      : await jsonReq("/replay.json");
     state.idx = state.tape.frames[state.symbol].findIndex(
       (f) => f.second === state.tape.defaultSecond,
     );
     nav();
+    // A downloaded dashboard is always an archive, regardless of its URL.
+    if (embeddedTape) return;
     const cfg = await jsonReq("/runtime.json");
     if (
       cfg.service === "meridian-m5-blue1" &&

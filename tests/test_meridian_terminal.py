@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 from functools import partial
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -214,6 +215,25 @@ def test_hosted_build_allowlists_assets_and_refuses_extra_output(tmp_path):
     assert {p.name for p in out.iterdir()} == allowed and build().returncode == 0
     (out / "unreviewed").write_text("canary")
     assert build().returncode != 0
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node is needed for the offline exporter")
+def test_phone_download_contains_only_a_current_standalone_replay(tmp_path):
+    source = ASSETS.parent
+    shutil.copytree(ASSETS, tmp_path / "terminal", ignore=shutil.ignore_patterns("public"))
+    exporter = tmp_path / "scripts" / "export_meridian_replay.mjs"
+    exporter.parent.mkdir()
+    shutil.copyfile(source / "scripts" / exporter.name, exporter)
+    subprocess.run(["node", exporter], check=True, capture_output=True, timeout=10)
+    name = "Meridian-M5-Replay.html"
+    html = (tmp_path / "downloads" / name).read_bytes()
+    with ZipFile(source / "downloads" / "Meridian-M5-Replay.zip") as download:
+        assert download.namelist() == [name]
+        assert download.read(name) == html
+    assert b'<script type="application/json" id="meridian-offline-tape">' in html
+    assert b"connect-src 'none'" in html and b"'unsafe-inline'" not in html
+    assert b'<script defer src="/desk.js">' not in html and b'href="/desk.css"' not in html
+    assert len(list((tmp_path / "terminal" / "public").iterdir())) == 7
 
 
 def test_local_approval_is_exact_scoped_and_has_no_browser_write_path(tmp_path):
