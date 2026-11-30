@@ -687,14 +687,18 @@ async function jsonReq(url, body) {
           body: JSON.stringify(body),
         }),
   });
-  const content = await r.json();
-  if (!r.ok)
-    throw Error(
-      typeof content.detail === "string"
-        ? content.detail
-        : "Worker request rejected.",
+  if (!r.ok) {
+    const content = await r.json().catch(() => null);
+    throw Object.assign(
+      Error(
+        typeof content?.detail === "string"
+          ? content.detail
+          : "Worker request rejected.",
+      ),
+      { status: r.status },
     );
-  return content;
+  }
+  return r.json();
 }
 async function liveData() {
   if (state.loading || !state.api.desk?.owned) return;
@@ -738,14 +742,29 @@ function applyApi(v) {
   )
     render();
 }
+function sessionEnded() {
+  state.connected = false;
+  applyApi({});
+  state.chat = [];
+  closeModal();
+  render();
+  notify(
+    "Session expired or origin rejected. Reload on the configured worker origin.",
+  );
+}
+let lastRefresh = 0;
 async function refresh() {
+  const ticket = ++lastRefresh;
   try {
     const v = await jsonReq("/api/state");
+    if (ticket !== lastRefresh || tear) return;
     state.connected = true;
     applyApi(v);
-  } catch {
+  } catch (e) {
+    if (ticket !== lastRefresh || tear) return;
     state.connected = false;
-    header();
+    if (state.api.protocol && [401, 403].includes(e.status)) sessionEnded();
+    else header();
   }
 }
 function ws() {
@@ -760,14 +779,8 @@ function ws() {
   };
   sock.onclose = (event) => {
     if (event.code === 1008) {
-      state.connected = false;
-      applyApi({});
-      state.chat = [];
-      closeModal();
-      render();
-      notify(
-        "Session expired or origin rejected. Reload on the configured worker origin.",
-      );
+      ++lastRefresh; // invalidate any older in-flight state response
+      sessionEnded();
       return;
     }
     state.connected = false;
@@ -1070,8 +1083,13 @@ window.addEventListener("pageshow", (e) => {
       if (state.api.notice && !state.api.mirror) account();
       if (state.runtime === "websocket") ws();
       else {
-        await refresh();
-        setInterval(refresh, 1800);
+        // One poll at a time, even on a slow mobile connection.
+        const poll = async () => {
+          if (tear) return;
+          await refresh();
+          if (!tear) setTimeout(poll, 1800);
+        };
+        await poll();
       }
     }
   } catch {

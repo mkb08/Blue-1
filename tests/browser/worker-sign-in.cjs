@@ -3,7 +3,8 @@
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
 const origin = process.argv[2];
-assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
+assert(/^https?:\/\/127\.0\.0\.1:\d+$/.test(origin));
+const preview = origin.startsWith("https:");
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.BROWSER_EXECUTABLE,
@@ -11,19 +12,46 @@ async function main() {
     args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
   });
   try {
+    if (preview) {
+      const ctx = await browser.newContext({ ignoreHTTPSErrors: true }); // fixture certificate only
+      const p = await ctx.newPage();
+      await p.route("**/api/session/check", async (route) => {
+        // Model a preview that rewrites Origin. Use the actual worker's rejection.
+        const r = await route.fetch({
+          headers: { ...route.request().headers(), origin: "null" },
+        });
+        assert.equal(r.status(), 403);
+        await route.fulfill({ response: r });
+      });
+      await p.goto(origin + "/preview/check");
+      await p
+        .getByRole("status")
+        .filter({ hasText: "Connection check failed" })
+        .waitFor();
+      assert.equal(p.url(), origin + "/preview/check");
+      assert.equal(await p.locator("input,form").count(), 0);
+      await ctx.close();
+    }
     for (const method of ["OAuth", "PAT"]) {
       const ctx = await browser.newContext({
         viewport: { width: 390, height: 844 },
         isMobile: true,
         hasTouch: true,
+        ignoreHTTPSErrors: preview, // test origin is strictly an ephemeral loopback port
       });
       const p = await ctx.newPage(),
         errors = [],
         states = [];
       p.setDefaultTimeout(6500);
       p.on("pageerror", (err) => errors.push(err.message));
+      if (preview)
+        p.on("response", async (r) => {
+          if (r.url() === origin + "/api/state" && r.ok())
+            states.push(await r.text().catch(() => "")); // navigation may cancel a poll
+        });
       p.on("websocket", (socket) => {
-        assert.equal(socket.url(), origin.replace("http:", "ws:") + "/ws");
+        assert(!preview, "Cloud Shell uses the authenticated HTTP feed");
+        assert.equal(socket.url(), origin.replace(/^http/, "ws") + "/ws");
         socket.on("framereceived", (f) => states.push(String(f.payload)));
       });
       await p.route("**/*", async (route) => {
@@ -55,7 +83,9 @@ async function main() {
       });
       const button = (a) =>
         p.locator(`button[data-action="${a}"]:visible`).last();
-      await p.goto(origin);
+      await p.goto(origin + (preview ? "/preview/check" : "/"), {
+        waitUntil: "domcontentloaded",
+      });
       await p
         .getByText("Connect Deriv", { exact: true })
         .waitFor({ state: "attached" });
@@ -102,7 +132,16 @@ async function main() {
       await p.locator("#trace").waitFor();
       assert.equal(await p.locator("#seek").count(), 0);
       await button("account").click();
-      await button("logout").click();
+      if (preview && method === "PAT") {
+        // Sign out elsewhere in the same browser. A denied poll must also clear
+        // the still-open account dialog and stale balance on the original tab.
+        const r = await ctx.request.post(origin + "/auth/logout", {
+          headers: { Origin: origin },
+          data: {},
+        });
+        assert.equal(r.status(), 200);
+        await p.locator("dialog[open]").waitFor({ state: "detached" });
+      } else await button("logout").click();
       await p
         .locator("#connect-label")
         .filter({ hasText: "Connect Deriv" })

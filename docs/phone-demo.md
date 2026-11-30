@@ -1,4 +1,6 @@
-# Run Meridian from your phone
+# Run Meridian from your phone with GitHub Codespaces
+
+**Don't want Codespaces?** Use the [Google Cloud Shell instructions](google-cloud-shell.md) instead. No Codespaces plan is needed.
 
 The **Codespace is your worker computer**. GitHub sign-in protects its dashboard. Deriv sign-in lets that dashboard show your demo balance. You don't need your own server or the public replay. This launcher doesn't import Vercel keys or call paid AI services. **Trading stays off.**
 

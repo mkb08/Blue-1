@@ -1,13 +1,43 @@
 #!/bin/sh
-# Run in the Codespaces terminal, not on the public replay host.
+# Start one foreground worker only inside the selected private preview environment.
 set -eu
+umask 077
 cd "$(dirname "$0")"
-if [ "${CODESPACES:-}" != true ]; then
-    echo 'This phone launcher runs inside GitHub Codespaces. See docs/phone-demo.md.' >&2
-    exit 1
-fi
-if [ ! -x .venv/bin/python ]; then
-    echo 'Wait for Codespaces setup to finish. If setup failed, use Codespaces: Rebuild Container.' >&2
-    exit 1
-fi
-exec .venv/bin/python -m scripts.codespace_demo
+case "${CLOUD_SHELL:-false}:${CODESPACES:-false}" in
+    true:false)
+        if [ ! -t 0 ]; then
+            echo 'Run ./demo in the interactive Google Cloud Shell terminal.' >&2; exit 1
+        fi
+        case "${WEB_HOST:-}" in
+            *.cloudshell.dev) ;;
+            *) echo 'Google Web Preview is unavailable. Reopen the regular Cloud Shell terminal.' >&2; exit 1 ;;
+        esac
+        # Keep the venv and SQLite files on the normal Cloud Shell home disk, not /tmp.
+        case "$(pwd -P)/" in
+            "$(cd "$HOME" && pwd -P)"/*) ;;
+            *) echo 'Use the checkout in your Cloud Shell home directory. See docs/google-cloud-shell.md.' >&2; exit 1 ;;
+        esac
+        if [ ! -x .venv/bin/python ] || ! cmp -s requirements.txt .venv/.meridian-requirements; then
+            echo 'Preparing the private demo (first run, or requirements changed)…'
+            if command -v uv >/dev/null 2>&1; then
+                [ -x .venv/bin/python ] || uv venv --python python3 .venv
+                uv pip install --no-cache --python .venv/bin/python -r requirements.txt
+            else
+                [ -x .venv/bin/python ] || python3 -m venv .venv
+                .venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.txt
+            fi
+            cp requirements.txt .venv/.meridian-requirements
+        fi
+        exec .venv/bin/python -m scripts.cloud_shell_demo
+        ;;
+    false:true)
+        if [ ! -x .venv/bin/python ]; then
+            echo 'Wait for Codespaces setup to finish. If setup failed, use Codespaces: Rebuild Container.' >&2; exit 1
+        fi
+        exec .venv/bin/python -m scripts.codespace_demo
+        ;;
+    *)
+        echo 'Open Google Cloud Shell and follow docs/google-cloud-shell.md. No worker started.' >&2
+        exit 1
+        ;;
+esac

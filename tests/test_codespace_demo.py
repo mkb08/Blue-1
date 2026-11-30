@@ -16,7 +16,8 @@ from pydantic import ValidationError
 from app import create_app
 from config import Settings
 from deriv_oauth_and_ws import DerivSession
-from scripts import codespace_demo as demo
+from scripts import codespace_demo as host
+from scripts import phone_demo as demo
 
 NAME = "test-green-valley-ab123"
 ORIGIN = f"https://{NAME}-8000.app.github.dev"
@@ -57,10 +58,10 @@ def test_devcontainer_is_opt_in_and_prepares_only_one_port():
     ],
 )
 def test_origin_is_not_a_configurable_redirect(phone, monkeypatch, key, value):
-    assert demo.forwarded_origin() == ORIGIN
+    assert host.forwarded_origin() == ORIGIN
     monkeypatch.setenv(key, value)
     with pytest.raises(demo.SetupError):
-        demo.forwarded_origin()
+        host.forwarded_origin()
 
 
 @pytest.mark.parametrize(
@@ -86,7 +87,7 @@ def test_insecure_or_unconfirmed_port_blocks_before_serving(phone, monkeypatch, 
     monkeypatch.setattr("builtins.input", lambda _: pytest.fail("no manual override"))
     monkeypatch.setattr(demo.socket, "create_server", lambda *a, **kw: pytest.fail("port opened"))
     with pytest.raises(demo.SetupError, match="Private"):
-        demo.main()
+        host.main()
 
 
 @pytest.mark.parametrize(
@@ -118,7 +119,7 @@ def test_limited_cli_requires_panel_and_anonymous_gate(
     monkeypatch.setattr("builtins.input", lambda _: confirmation)
     monkeypatch.setattr(httpx, "stream", stream)
     with nullcontext() if ok else pytest.raises(demo.SetupError):
-        demo.verify_private(ORIGIN)
+        host.verify_private(ORIGIN)
 
 
 async def test_launch_uses_checked_https_origin_and_isolates_authority(
@@ -167,7 +168,7 @@ async def test_launch_uses_checked_https_origin_and_isolates_authority(
     monkeypatch.setattr(subprocess, "run", ports)
     monkeypatch.setattr(demo.socket, "create_server", reserve)
     monkeypatch.setattr(demo.uvicorn.Server, "run", serve)
-    demo.main()
+    host.main()
     (app,) = called
     async with httpx.AsyncClient(base_url=ORIGIN, transport=httpx.ASGITransport(app=app)) as c:
         assert (await c.get("/runtime.json")).json()["transport"] == "websocket"

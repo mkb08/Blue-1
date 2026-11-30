@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -351,6 +351,14 @@ def create_app(
         async def bootstrap(req: Request):
             sid, s = lookup(req, create=True)
             return cookie(JSONResponse(snapshot(s)), sid)
+
+        @app.post("/api/session/check")
+        async def check_session(req: Request):
+            # Same cookie + Origin/JSON checks as a control, without creating a session,
+            # changing the active account or sending a broker request.
+            await body(req)
+            lookup(req)
+            return Response(status_code=204)
 
         workspace.install(app, lookup, body)
     else:

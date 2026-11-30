@@ -39,7 +39,8 @@ def account_pin(path):
 class Workspace:
     index = ASSETS / "index.html"
 
-    def __init__(self, cfg, runner):
+    def __init__(self, cfg, runner, *, poll_dashboard=False):
+        self.poll_dashboard = poll_dashboard
         self.cfg = cfg
         self.runner = runner
         self.owner = None
@@ -204,7 +205,10 @@ class Workspace:
 
         @app.get("/runtime.json")
         async def runtime():
-            return {"service": "meridian-m5-blue1", "transport": "websocket"}
+            return {
+                "service": "meridian-m5-blue1",
+                "transport": "poll" if self.poll_dashboard else "websocket",
+            }
 
         @app.get("/api/desk/live")
         async def live(req: Request):
@@ -283,9 +287,15 @@ class Workspace:
             return FileResponse(ASSETS / asset)
 
 
-def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession, runner=run_live):
+def create_app(
+    cfg: Settings | None = None,
+    *,
+    broker_factory=DerivSession,
+    runner=run_live,
+    poll_dashboard=False,
+):
     cfg = cfg or Settings.load(".env.meridian")
-    workspace = Workspace(cfg, runner)
+    workspace = Workspace(cfg, runner, poll_dashboard=poll_dashboard)
     return session_app(cfg, broker_factory=broker_factory, workspace=workspace)
 
 
