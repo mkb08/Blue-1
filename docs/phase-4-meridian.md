@@ -34,6 +34,8 @@ The compiler has no input-database option. It generates paths and scripted price
 
 ## Run the private worker (observe only)
 
+For current OAuth and a separate PAT fallback, start with the [private worker sign-in guide](worker-sign-in.md), including an observe-only container and the phone handoff.
+
 1. Use a private machine or an operator-authenticated HTTPS gateway with durable storage. Use one process, not multiple Uvicorn workers or serverless invocations. Do not publish the worker or its directory as a static site. The entry point listens on port 8000; for loopback-only service use `uvicorn app:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log`.
 2. Install and configure a **new** environment for this application. Do not copy secrets from another Vercel project:
 
@@ -90,19 +92,11 @@ The Phase 2 collector remains the authority on official settlements and delayed 
 
 The build allowlists `index.html`, `desk.css`, `desk.js`, `icons.svg`, `meridian.svg`, `replay.json`, `runtime.json`. It refuses unexpected outputs instead of publishing an arbitrary directory. For deployment, scope **both** the team and the newly verified project ID; do not rely on a local `.vercel` link or an existing deployment ID. On a name conflict or source-access error, stop. Do not update/rename another project, redeploy the older app, or change its environment. The local and hosted replay builds do not need a Deriv OAuth callback. Register a new callback only for the private worker origin.
 
-### First-release status and handoff
+### Release status
 
-The dedicated **`meridian-m5-blue1` project was created and its identity verified**. Its Vercel-provided hostname is reserved; the last production attempt did **not** create a deployment. The connector reported that Vercel did not receive the required first-deployment `projectSettings` object, including on the file-upload path. No other Vercel project was used as a fallback. Do not treat a reserved hostname as a live dashboard.
+[Meridian M5](https://meridian-m5-blue1.vercel.app/) is a deployed Git-connected **static replay**. A production release from `arena/d76fd6dd-blue-1` was verified by loading the rendered overview, `runtime.json` (`archive`) and the synthetic tape. This supersedes the original first-deployment connector error; `scripts/publish_meridian.py` is a historical first-release helper and deliberately refuses an existing deployment. Do **not** rerun it for sign-in. Use only this project for subsequent static releases and check the deployed commit and runtime.
 
-To submit the tested revision from your own signed-in Vercel CLI (v68 with `vercel api`), use a checkout containing commit `e85ed1ff7f6ba86e23039893ca41b454636f9d59` and the handoff script on this branch. First run `vercel login` locally if needed. No access token belongs in code or chat.
-
-```sh
-python -m scripts.publish_meridian                 # dry run, no network
-python -m scripts.publish_meridian --publish \
-  --team "$VERIFIED_TEAM_ID" --project "$VERIFIED_PROJECT_ID"
-```
-
-The helper reads **nine named source files from the tested Git commit** (not from your working tree), never links the checkout, and uses the native API through the authenticated CLI. It verifies both IDs, name, static build settings, the single Vercel-provided hostname and an empty deployment history before submitting exactly once with an explicit `projectSettings` object. It does not create projects, copy environment variables, modify domains or start a worker. After submission, confirm **READY** in this project's Deployments tab and confirm `/runtime.json` says `archive` before sharing the URL. If there is an error or a deployment already exists, inspect that project; do not switch to the older application.
+An optional, non-secret `MERIDIAN_WORKER_ORIGIN` at build time adds a navigation link to a separately protected worker. It is **not a proxy**. No other environment value is copied into the site. Do not set Deriv tokens or callback URLs on the replay or deploy the repository root. A Ready static deployment is not evidence of a running private worker.
 
 ## Acceptance checks
 

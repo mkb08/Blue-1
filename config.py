@@ -115,9 +115,28 @@ class Settings(BaseModel):
     def redirect_uri(self) -> str:
         return self.deriv_redirect_uri or self.public_origin + "/auth/callback"
 
+    @property
+    def oauth_ready(self) -> bool:
+        if self.deriv_mode == "v3":
+            return bool(self.deriv_app_id)
+        return bool(
+            self.deriv_client_id and self.redirect_uri == self.public_origin + "/auth/callback"
+        )
+
     @classmethod
     def load(cls, file: str | Path = ".env") -> Settings:
-        env = {**dotenv_values(file, interpolate=False), **os.environ}
+        def provider_names(source):
+            # Normalize within each source before merging: process settings win
+            # over a local file, even when using the NIM spelling.
+            env = dict(source)
+            if not env.get("NVIDIA_API_KEYS") and env.get("NVIDIA_NIM_API_KEYS"):
+                env["NVIDIA_API_KEYS"] = env["NVIDIA_NIM_API_KEYS"]
+            return env
+
+        env = {
+            **provider_names(dotenv_values(file, interpolate=False)),
+            **provider_names(os.environ),
+        }
         return cls.model_validate(
             {k: env[k.upper()] for k in cls.model_fields if env.get(k.upper()) is not None}
         )

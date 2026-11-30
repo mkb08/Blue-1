@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import secrets
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -48,6 +50,7 @@ class Browser:
     pending: LoginAttempt | None = None
     broker: DerivSession | None = None
     notice: str | None = None
+    auth_method: str | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     event: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -118,10 +121,11 @@ def create_app(
         return sid, s
 
     def cookie(response, sid):
+        session = sessions.get(sid)
         response.set_cookie(
             cookie_name,
             sid,
-            max_age=cfg.session_ttl_s,
+            max_age=max(0, math.ceil(session.expires - time.monotonic())) if session else 0,
             httponly=True,
             samesite="lax",
             secure=cfg.public_origin.startswith("https://"),
@@ -134,9 +138,10 @@ def create_app(
             **({"desk": workspace.summary(s)} if workspace else {}),
             "protocol": cfg.deriv_mode,
             "execution_mode": cfg.execution_mode,
-            "login_configured": bool(
-                cfg.deriv_app_id if cfg.deriv_mode == "v3" else cfg.deriv_client_id
-            ),
+            "login_configured": cfg.oauth_ready,
+            "pat_configured": bool(cfg.deriv_pat_app_id),
+            "callback_uri": cfg.public_origin + "/auth/callback",
+            "auth_method": s.auth_method,
             "notice": s.notice,
             "mirror": s.broker.snapshot() if s.broker else None,
         }
@@ -167,7 +172,7 @@ def create_app(
                 "Cache-Control": "no-store",
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'",
+                "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'",
             }
         )
         return response
@@ -195,7 +200,8 @@ def create_app(
             s.pending, s.notice = attempt, None
         return cookie(RedirectResponse(url, 303), sid)
 
-    async def authenticate(req, text, automatic):
+    async def authenticate(req, text, flow: Literal["callback", "paste", "pat"]):
+        automatic = flow == "callback"
         sid, s = lookup(req)
         async with s.lock:
             # Recheck after acquiring the lock: another tab may have rotated this cookie.
@@ -204,7 +210,20 @@ def create_app(
             attempt, s.pending = s.pending, None  # single-use, including malformed callbacks
             try:
                 creds = parse_credentials(text)
-                if automatic or creds.code:
+                session_cfg = cfg
+                if flow == "pat":
+                    if not creds.raw:
+                        raise BrokerError(
+                            "Enter only your Deriv personal access token, not a callback URL."
+                        )
+                    # A deliberately selected Options PAT never goes to a legacy WS,
+                    # even on a worker with a legacy OAuth registration.
+                    session_cfg = cfg.model_copy(update={"deriv_mode": "pkce"})
+                elif workspace and flow == "paste" and cfg.deriv_mode == "pkce" and not creds.code:
+                    raise BrokerError(
+                        "Code recovery needs the original OAuth redirect. Select PAT sign-in for a personal access token."
+                    )
+                if automatic or creds.code or creds.state:
                     if not attempt or creds.raw:
                         raise BrokerError(
                             "No matching sign-in in this browser. Start again or use the paste form."
@@ -212,9 +231,15 @@ def create_app(
                     attempt.verify(creds.state)
                 if workspace and s.broker:
                     await workspace.detach(s)  # never keep trading through replacement sign-in
-                new = broker_factory(cfg, req.app.state.http, pacer=pacer, changed=s.changed)
+                new = broker_factory(
+                    session_cfg, req.app.state.http, pacer=pacer, changed=s.changed
+                )
                 await new.login(creds, attempt)
-                if sessions.get(sid) is not s or time.monotonic() >= s.expires:
+                now = time.monotonic()
+                expires = now + cfg.session_ttl_s
+                if new.identity.expires is not None:
+                    expires = min(expires, new.identity.expires)
+                if sessions.get(sid) is not s or now >= min(s.expires, expires):
                     raise BrokerError("Session expired during sign-in.")
             except (BrokerError, KeyError, ValueError, TypeError) as err:
                 if new:
@@ -230,10 +255,15 @@ def create_app(
                 return JSONResponse({"detail": s.notice}, status_code=400)
             old = s.broker
             s.broker, s.notice = new, None
+            s.auth_method = (
+                ("PAT" if session_cfg.deriv_mode == "pkce" else "v3 token")
+                if creds.raw
+                else "OAuth"
+            )
             sessions.pop(sid, None)
             sid = secrets.token_urlsafe(32)  # rotate opaque session id after authentication
             sessions[sid] = s
-            s.expires = time.monotonic() + cfg.session_ttl_s
+            s.expires = expires
             s.changed()
             if old:
                 await old.close()
@@ -244,7 +274,7 @@ def create_app(
     @app.get("/auth/callback")
     async def callback(req: Request):
         try:
-            return await authenticate(req, req.url.query, True)
+            return await authenticate(req, req.url.query, "callback")
         except HTTPException as err:
             if err.status_code != 401:
                 raise
@@ -257,7 +287,16 @@ def create_app(
         data = await body(req)
         if set(data) != {"value"} or not isinstance(data["value"], str):
             raise HTTPException(400, "Supply one redirect URL or token.")
-        return await authenticate(req, data["value"], False)
+        return await authenticate(req, data["value"], "paste")
+
+    @app.post("/auth/pat")
+    async def pat(req: Request):
+        data = await body(req)
+        if not cfg.deriv_pat_app_id:
+            raise HTTPException(409, "PAT sign-in is not configured on this worker.")
+        if set(data) != {"token"} or not isinstance(data["token"], str):
+            raise HTTPException(400, "Supply one personal access token.")
+        return await authenticate(req, data["token"], "pat")
 
     @app.post("/api/switch")
     async def switch(req: Request):

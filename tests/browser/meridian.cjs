@@ -111,6 +111,15 @@ async function main() {
           throw Error("Unexpected request: " + u.href);
         const uri = u.pathname;
         events.push(uri);
+        if (target === "archive" && uri === "/runtime.json") {
+          return r.fulfill({
+            json: {
+              service: "meridian-m5-blue1",
+              transport: "archive",
+              workerOrigin: "https://private-worker.example.test",
+            },
+          });
+        }
         if (live) {
           const json = (v) => r.fulfill({ json: v });
           if (uri === "/runtime.json")
@@ -201,6 +210,13 @@ async function main() {
           /credential-free replay/,
         );
         assert.equal(await p.locator("input[type=password]").count(), 0);
+        if (target === "archive")
+          assert.equal(
+            await p
+              .getByRole("link", { name: /Open private worker/ })
+              .getAttribute("href"),
+            "https://private-worker.example.test/",
+          );
         await button("close").click();
         await p.locator("[data-chart=candles]").click();
         assert((await p.locator("#trace rect").count()) > 8);

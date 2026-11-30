@@ -71,6 +71,7 @@ const pages = {
 const state = {
   tape: null,
   runtime: "archive",
+  workerOrigin: null,
   source: "replay",
   symbol: "R_25",
   idx: 0,
@@ -161,7 +162,9 @@ function header() {
   $("connect-label").textContent = m
     ? "Accounts"
     : state.runtime === "archive"
-      ? "Worker setup"
+      ? state.workerOrigin
+        ? "Private worker"
+        : "Worker setup"
       : "Connect Deriv";
   $("balances").innerHTML = (m?.accounts || [])
     .filter((a) => ["demo", "real"].includes(a.kind))
@@ -528,8 +531,24 @@ function closeModal() {
   $("modal").close();
   state.modal = null;
 }
+// A link only, never an API base. Ignore query strings, local storage etc.
+function privateWorkerOrigin(value) {
+  if (!value) return null;
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" &&
+      u.origin === value &&
+      u.origin !== location.origin
+      ? u.origin
+      : null;
+  } catch {
+    return null;
+  }
+}
 function archived() {
-  return `<div class="callout">This is a credential-free replay workspace. No broker session or order service is running on this host.</div><p>Run the dedicated Meridian worker on your machine to connect Deriv. Never enter a token into a replay site.</p><code class="code">python -m app</code><div class="actionrow"><a class="outline" href="https://github.com/mkb08/Blue-1/blob/arena/d76fd6dd-blue-1/docs/phase-4-meridian.md" rel="noreferrer" target="_blank">Operator runbook ${icon("arrow")}</a></div>`;
+  if (state.workerOrigin)
+    return `<div class="callout">This is the credential-free replay. Sign in only on your private worker.</div><p>Opening the worker leaves this site. Check the address before authorizing with Deriv or entering a PAT.</p><code class="code wrap">${esc(state.workerOrigin)}</code><div class="actionrow"><a class="primary" href="${esc(state.workerOrigin)}/" target="_blank" rel="noopener noreferrer">Open private worker ↗</a></div>`;
+  return `<div class="callout">This is a credential-free replay workspace. No broker session or order service is running on this host.</div><p>Use the private worker for Deriv OAuth or PAT sign-in. No worker address is linked here. Never enter a token into a replay site.</p><code class="code">python -m app</code><div class="actionrow"><a class="outline" href="https://github.com/mkb08/Blue-1/blob/arena/d76fd6dd-blue-1/docs/worker-sign-in.md" rel="noreferrer" target="_blank">Worker sign-in setup ${icon("arrow")}</a></div>`;
 }
 function account() {
   let m = state.api.mirror;
@@ -540,16 +559,33 @@ function account() {
   if (m) {
     dialog(
       "Your accounts",
-      `<p>Balances remain in their original currencies. Switching stops and disarms the worker; committed learning is retained.</p>${(m.accounts || []).map((a) => `<div class="accountrow"><div><strong>${esc(a.id)}</strong><small>${esc(a.kind)} · ${esc(a.status)}</small></div><b>${esc(a.balance)} ${esc(a.currency)}</b><button class="outline" data-switch="${esc(a.id)}" ${!a.selectable || m.active === a.id ? "disabled" : ""}>${m.active === a.id ? "Active" : "Switch"}</button></div>`).join("")}<div class="actionrow">${act("logout", "Sign out", "outline danger")}${act("settings", "Worker settings")}</div>`,
+      `<p>Signed in${state.api.auth_method ? " via " + esc(state.api.auth_method) : ""}. Balances remain in their original currencies. Switching stops and disarms the worker; committed learning is retained.</p>${(m.accounts || []).map((a) => `<div class="accountrow"><div><strong>${esc(a.id)}</strong><small>${esc(a.kind)} · ${esc(a.status)}</small></div><b>${esc(a.balance)} ${esc(a.currency)}</b><button class="outline" data-switch="${esc(a.id)}" ${!a.selectable || m.active === a.id ? "disabled" : ""}>${m.active === a.id ? "Active" : "Switch"}</button></div>`).join("")}<div class="actionrow">${act("logout", "Sign out", "outline danger")}${act("settings", "Worker settings")}</div>`,
       "account",
     );
     return;
   }
-  const configured = state.api.login_configured,
-    pasteOK = configured || state.api.protocol === "pkce";
+  const api = state.api,
+    modern = api.protocol === "pkce";
+  if (api.callback_uri !== location.origin + "/auth/callback") {
+    dialog(
+      "Check the worker address",
+      `<p>Open this worker at its configured PUBLIC_ORIGIN before signing in. No credential is requested here.</p><code class="code wrap">${esc(api.callback_uri)}</code>`,
+      "account",
+    );
+    return;
+  }
+  const oauth = api.login_configured
+    ? '<a class="primary" href="/auth/login">Sign in with Deriv →</a>'
+    : `<p class="callout warn">OAuth isn't configured for this worker. Check ${modern ? "DERIV_CLIENT_ID and the registered callback" : "DERIV_APP_ID"}.</p>`;
+  const pat = api.pat_configured
+    ? `<details ${api.notice || !api.login_configured ? "open" : ""}><summary>Use a personal access token (PAT) instead</summary><p>Use a Deriv Options PAT issued for this worker’s PAT app with the trade scope. Do not use an AI provider key.</p><form id="pat-form" method="post" action="/auth/pat"><label for="pat-token">Deriv personal access token</label><input type="password" id="pat-token" class="field" required autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="4096"><div class="actionrow"><button class="outline">Sign in with PAT</button></div></form></details>`
+    : '<p class="micro">PAT fallback is unavailable until DERIV_PAT_APP_ID is configured on the worker.</p>';
+  const recovery = api.login_configured
+    ? `<details><summary>Recover a ${modern ? "code redirect" : "v3 redirect or legacy token"}</summary><p>${modern ? "Start OAuth in this same browser first. A returned code still needs its original state and verifier." : "Use the complete legacy redirect or one v3 API token, not an Options PAT."}</p><form id="access-form" method="post" action="/auth/fallback"><label for="credential">Private ${modern ? "redirect URL" : "redirect URL or v3 token"}</label><input type="password" id="credential" class="field" required autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32768"><div class="actionrow"><button class="outline">Complete sign-in</button></div></form></details>`
+    : "";
   dialog(
     "Connect Deriv",
-    `<p>Use the registered ${state.api.protocol === "pkce" ? "PKCE" : "v3"} application on this operator worker. Account authorisation does not arm the council.</p>${configured ? '<a class="primary" href="/auth/login">Sign in with Deriv →</a>' : '<div class="callout warn">OAuth is not configured. Set this worker’s own Deriv app registration and callback before signing in.</div>'}${pasteOK ? '<details><summary>Use a redirect URL or token</summary><form id="access-form"><label for="credential">Private credential · sent only to this worker</label><input type="password" id="credential" class="field" required autocomplete="off" spellcheck="false" maxlength="35000"><div class="actionrow"><button class="outline">Connect account</button></div></form></details>' : ""}${state.api.notice ? `<p class="amber">${esc(state.api.notice)}</p>` : ""}`,
+    `<p>OAuth opens Deriv’s consent screen. Neither method arms the worker. Credentials stay in this private session.</p>${oauth}${api.callback_uri ? `<p class="micro">Registered callback</p><code class="code wrap">${esc(api.callback_uri)}</code>` : ""}<p role="alert" class="amber" id="auth-notice">${esc(api.notice || "")}</p>${pat}${recovery}`,
     "account",
   );
 }
@@ -638,17 +674,19 @@ function ask(q) {
   render();
 }
 async function jsonReq(url, body) {
-  let r = await fetch(
-    url,
-    body === undefined
-      ? { cache: "no-store" }
+  const r = await fetch(url, {
+    mode: "same-origin",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    ...(body === undefined
+      ? {}
       : {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
-          cache: "no-store",
-        },
-  );
+        }),
+  });
   const content = await r.json();
   if (!r.ok)
     throw Error(
@@ -901,13 +939,27 @@ document.addEventListener("submit", (e) => {
     e.preventDefault();
     ask($("question").value);
   }
-  if (e.target.id === "access-form") {
+  if (["access-form", "pat-form"].includes(e.target.id)) {
     e.preventDefault();
-    const value = $("credential").value;
-    $("credential").value = "";
+    if (state.runtime === "archive" || state.busy) return;
+    const pat = e.target.id === "pat-form",
+      input = $(pat ? "pat-token" : "credential"),
+      value = input.value;
+    const button = e.target.querySelector("button");
+    input.value = "";
+    button.disabled = true;
     run(async () => {
-      await jsonReq("/auth/fallback", { value });
-      location.replace("/");
+      try {
+        await jsonReq(
+          pat ? "/auth/pat" : "/auth/fallback",
+          pat ? { token: value } : { value },
+        );
+        location.replace("/");
+      } catch (err) {
+        if ($("auth-notice")) $("auth-notice").textContent = err.message;
+      } finally {
+        button.disabled = false;
+      }
     });
   }
   if (e.target.id === "arm-form") {
@@ -968,6 +1020,10 @@ $("modal").addEventListener("close", () => {
   state.modal = null;
   $("dialog-body").replaceChildren();
 });
+$("modal").addEventListener("close", () => {
+  for (const input of $("modal").querySelectorAll('input[type="password"]'))
+    input.value = "";
+});
 $("modal").onclick = (e) => {
   if (e.target === $("modal")) {
     const r = $("modal").getBoundingClientRect();
@@ -1001,12 +1057,17 @@ window.addEventListener("pageshow", (e) => {
     // A downloaded dashboard is always an archive, regardless of its URL.
     if (embeddedTape) return;
     const cfg = await jsonReq("/runtime.json");
+    if (cfg.service === "meridian-m5-blue1" && cfg.transport === "archive") {
+      state.workerOrigin = privateWorkerOrigin(cfg.workerOrigin);
+      header();
+    }
     if (
       cfg.service === "meridian-m5-blue1" &&
       ["websocket", "poll"].includes(cfg.transport)
     ) {
       state.runtime = cfg.transport;
       applyApi(await jsonReq("/api/bootstrap"));
+      if (state.api.notice && !state.api.mirror) account();
       if (state.runtime === "websocket") ws();
       else {
         await refresh();

@@ -197,6 +197,11 @@ class Workspace:
         s.changed()
 
     def install(self, app, lookup, body):
+        @app.get("/healthz")
+        async def health():
+            # Process liveness only, not an account probe. Allocate no session or ledger.
+            return {"service": "meridian-m5-blue1", "status": "ok"}
+
         @app.get("/runtime.json")
         async def runtime():
             return {"service": "meridian-m5-blue1", "transport": "websocket"}

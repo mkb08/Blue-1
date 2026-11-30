@@ -112,6 +112,10 @@ class LoginAttempt:
             )
         if not cfg.deriv_client_id:
             raise BrokerError("Configure DERIV_CLIENT_ID for the PKCE registration.")
+        if not cfg.oauth_ready:
+            raise BrokerError(
+                "Register PUBLIC_ORIGIN/auth/callback and use that exact URI on this worker."
+            )
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest())
             .rstrip(b"=")
@@ -163,13 +167,22 @@ class DerivIdentity:
     async def _rest(self, method, url, **kwargs):
         try:
             r = await self.http.request(method, url, **kwargs, follow_redirects=False)
-            if r.status_code in {401, 403}:
+            if r.status_code == 401:
                 raise BrokerError(
-                    "Deriv authorisation failed. Verify scopes and sign in again.", "InvalidToken"
+                    "Deriv rejected the credential. Sign in again; for a PAT, check its app ID and revocation status.",
+                    "InvalidToken",
+                )
+            if r.status_code == 403:
+                raise BrokerError(
+                    "Deriv denied access. Check that the registration and credential allow the trade scope.",
+                    "PermissionDenied",
                 )
             if not r.is_success:
                 raise BrokerError(f"Deriv HTTP request rejected ({r.status_code}).", "HttpError")
-            return r.json(parse_float=Decimal)
+            result = r.json(parse_float=Decimal)
+            if not isinstance(result, dict):
+                raise BrokerError("Invalid response from Deriv.", "HttpError")
+            return result
         except (httpx.HTTPError, ValueError):
             raise BrokerError(
                 "Deriv HTTP endpoint unavailable or invalid response.", "HttpError"
@@ -269,6 +282,10 @@ class DerivIdentity:
                 self.bearer = SecretStr(response["access_token"])
                 self.expires = time.monotonic() + ttl
             elif credentials.raw:
+                if not self.cfg.deriv_pat_app_id:
+                    raise BrokerError(
+                        "Configure the matching DERIV_PAT_APP_ID on this worker before using a PAT."
+                    )
                 self.bearer, self.pat = credentials.raw, True
             else:
                 raise BrokerError(

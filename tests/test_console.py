@@ -1,4 +1,5 @@
 import logging
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -16,6 +17,7 @@ class SessionProbe:
     """Route test double; the real brokerage layer is exercised over loopback separately."""
 
     def __init__(self, cfg, http, *, pacer, changed):
+        self.identity = SimpleNamespace(expires=None)
         self.changed = changed
         self.active = None
 

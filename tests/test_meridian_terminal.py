@@ -191,7 +191,7 @@ def test_published_synthetic_archive_is_causal_complete_and_not_an_execution_led
 @pytest.mark.skipif(
     not shutil.which("node"), reason="Node is needed only for the Vercel asset build"
 )
-def test_hosted_build_allowlists_assets_and_refuses_extra_output(tmp_path):
+def test_hosted_build_allowlists_assets_and_refuses_extra_output(tmp_path, monkeypatch):
     allowed = {
         "index.html",
         "icons.svg",
@@ -213,6 +213,28 @@ def test_hosted_build_allowlists_assets_and_refuses_extra_output(tmp_path):
     assert build().returncode == 0
     out = tmp_path / "public"
     assert {p.name for p in out.iterdir()} == allowed and build().returncode == 0
+    monkeypatch.setenv("GROQ_API_KEYS", "private-build-canary")
+    monkeypatch.setenv("NVIDIA_NIM_API_KEYS", "private-build-canary")
+    monkeypatch.setenv("MERIDIAN_WORKER_ORIGIN", "https://worker.example.test/")
+    assert build().returncode == 0
+    assert json.loads((out / "runtime.json").read_text()) == {
+        "service": "meridian-m5-blue1",
+        "transport": "archive",
+        "workerOrigin": "https://worker.example.test",
+    }
+    assert all(b"private-build-canary" not in p.read_bytes() for p in out.iterdir())
+    for bad in (
+        "http://worker.example.test",
+        "https://x.invalid/auth/callback",
+        "https://x.invalid/?private-build-canary",
+    ):
+        monkeypatch.setenv("MERIDIAN_WORKER_ORIGIN", bad)
+        result = build()
+        assert result.returncode and b"private-build-canary" not in result.stderr
+    monkeypatch.delenv("MERIDIAN_WORKER_ORIGIN")
+    assert build().returncode == 0 and "workerOrigin" not in json.loads(
+        (out / "runtime.json").read_text()
+    )
     (out / "unreviewed").write_text("canary")
     assert build().returncode != 0
 

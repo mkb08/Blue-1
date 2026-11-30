@@ -1,0 +1,14 @@
+# Private, persistent Meridian worker. Not a Vercel build context.
+FROM python:3.11-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MERIDIAN_HOME=/data
+WORKDIR /srv/meridian
+COPY requirements.txt ./
+RUN python -m pip install --no-cache-dir -r requirements.txt \
+    && groupadd --gid 10001 meridian \
+    && useradd --uid 10001 --gid meridian --no-create-home meridian \
+    && install -d -m 0700 -o meridian -g meridian /data
+COPY *.py ./
+COPY scripts/check_meridian_worker.py ./scripts/check_meridian_worker.py
+COPY terminal/index.html terminal/desk.css terminal/desk.js terminal/icons.svg terminal/meridian.svg terminal/replay.json ./terminal/
+USER meridian
+CMD ["python", "-m", "uvicorn", "app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-access-log"]

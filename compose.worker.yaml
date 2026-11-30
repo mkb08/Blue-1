@@ -1,0 +1,28 @@
+# Expose only via loopback or a separate operator-authenticated TLS gateway.
+name: meridian-m5-private
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    env_file: .env.meridian
+    environment:
+      MERIDIAN_HOME: /data
+      EXECUTION_MODE: "off"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ledger:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  ledger: {}
