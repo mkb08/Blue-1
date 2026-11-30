@@ -1,6 +1,10 @@
 # Phone demo on Google Cloud Shell
 
-**Google runs the worker while you use it.** Cloud Shell itself is [free with a Google Cloud account](https://cloud.google.com/shell/pricing). This setup uses its [owner-only HTTPS Web Preview](https://docs.cloud.google.com/shell/docs/using-web-preview). It does **not** create a paid VM, deploy Cloud Run, enable billing, or use GitHub Codespaces. The normal `./demo` command keeps trading **off**. Real accounts are always excluded and no paid AI keys are used.
+**Google runs the worker while you use it.** Cloud Shell itself is [free with a Google Cloud account](https://cloud.google.com/shell/pricing). This setup uses its [owner-only HTTPS Web Preview](https://docs.cloud.google.com/shell/docs/using-web-preview). It does **not** create a paid VM, deploy Cloud Run, enable billing, or use GitHub Codespaces. The normal `./demo` command keeps trading **off**. Real accounts are always excluded and no paid AI keys are used. A real-money session is a different launcher with its own confirmations: see [supervised live trading](live-trading.md).
+
+### Cloud Shell limits that matter for real money
+
+Google recycles the preview host and ends idle sessions. The Deriv redirect URI changes with the host, so it must be re-registered each session, and an order in flight when the session dies is ambiguous by construction. Use the live launcher for short supervised sessions only, back up `var/meridian-live/`, and prefer a stable host for anything longer.
 
 ## First time on your phone
 

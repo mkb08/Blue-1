@@ -48,7 +48,7 @@ python -m scripts.check_meridian_worker
 python -m uvicorn app:create_app --factory --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
 ```
 
-The preflight reports the callback, whether each registration/provider is configured, and execution mode. It makes **zero network requests** and doesn't print keys. It expects both app registrations and `off` for this two-method acceptance check. The process liveness probe is `GET /healthz`; `GET /runtime.json` on this worker must say `websocket`. Neither endpoint proves Deriv has accepted your registration or token.
+This preflight is the **sign-in** check and expects `off`. A real-money run has its own preflight: `python -m scripts.check_live_readiness` with the [live-trading runbook](live-trading.md). The sign-in preflight reports the callback, whether each registration/provider is configured, and execution mode. It makes **zero network requests** and doesn't print keys. It expects both app registrations and `off` for this two-method acceptance check. The process liveness probe is `GET /healthz`; `GET /runtime.json` on this worker must say `websocket`. Neither endpoint proves Deriv has accepted your registration or token.
 
 **Optional link from Vercel:** Only once the worker works at its stable HTTPS origin, and only if you want that **hostname visible to replay visitors**, set `MERIDIAN_WORKER_ORIGIN` on **`meridian-m5-blue1`** to that bare HTTPS origin and deploy this revision of `terminal/`. The replay still reports `archive`. **Private worker → Open private worker** navigates to a new tab; no PAT, code, cookie or account request goes through Vercel. Without this setting use the worker’s own bookmark. The offline download never offers a credential form.
 
