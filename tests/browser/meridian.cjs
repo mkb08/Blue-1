@@ -210,6 +210,7 @@ async function main() {
           /credential-free replay/,
         );
         assert.equal(await p.locator("input[type=password]").count(), 0);
+        assert(await p.locator("#auto-panel").isHidden());
         if (target === "archive")
           assert.equal(
             await p

@@ -12,7 +12,8 @@
   const expected = (s) =>
     s.callback_uri === location.origin + "/auth/callback" &&
     s.protocol === "pkce" &&
-    s.execution_mode === "off" &&
+    (s.execution_mode === "off" ||
+      (s.execution_mode === "demo" && s.desk?.demoAutostart === true)) &&
     s.desk?.worker === true;
   async function read(path) {
     const r = await fetch(path, req);

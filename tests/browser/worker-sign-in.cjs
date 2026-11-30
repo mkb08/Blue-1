@@ -5,6 +5,8 @@ const { chromium } = require("playwright-core");
 const origin = process.argv[2];
 assert(/^https?:\/\/127\.0\.0\.1:\d+$/.test(origin));
 const preview = origin.startsWith("https:");
+const fixtureEpoch = Number(process.argv[3]),
+  offset = fixtureEpoch - Date.now();
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.BROWSER_EXECUTABLE,
@@ -42,6 +44,8 @@ async function main() {
       const p = await ctx.newPage(),
         errors = [],
         states = [];
+      if (fixtureEpoch)
+        await ctx.clock.setSystemTime(new Date(Date.now() + offset));
       p.setDefaultTimeout(6500);
       p.on("pageerror", (err) => errors.push(err.message));
       if (preview)
@@ -123,14 +127,71 @@ async function main() {
       );
       assert.equal(await p.locator("dialog .accountrow").count(), 1);
       assert.doesNotMatch(await p.locator("dialog").innerText(), /DOT99/);
-      await button("settings").click();
-      await button("start").click();
+      if (fixtureEpoch) {
+        await button("close").click();
+        assert.equal(await p.locator("#auto-state").textContent(), "Off");
+        await button("auto-review").click();
+        await p
+          .getByRole("heading", { name: "Turn on demo automation?" })
+          .waitFor();
+        await button("close").click(); // cancel must not even start observation
+        const state = async () =>
+          (await (await ctx.request.get(origin + "/api/state")).json()).desk;
+        assert.equal((await state()).owned, false);
+        await button("auto-review").click();
+        const input = p.getByLabel("Type ARM DEMO DOT44");
+        await input.fill("ARM REAL DOT44");
+        await p.getByRole("button", { name: "Confirm On" }).click();
+        await p
+          .locator("#auto-error")
+          .filter({ hasText: "confirmation" })
+          .waitFor();
+        assert.equal((await state()).owned, false);
+        await input.fill("ARM DEMO DOT44");
+        await p.getByRole("button", { name: "Confirm On" }).click();
+        await p
+          .locator('#auto-panel[data-state="on"]')
+          .waitFor({ timeout: 14000 })
+          .catch(async (err) => {
+            const d = await state();
+            throw Error(
+              `Demo fixture (${method}): ${d.autoNotice || d.fault || d.state}`,
+              { cause: err },
+            );
+          });
+        assert((await state()).armed);
+        const lease = (await state()).lease;
+        await p.reload({ waitUntil: "domcontentloaded" });
+        await p.locator('#auto-panel[data-state="on"]').waitFor();
+        assert.equal((await state()).lease, lease);
+      } else {
+        assert(await p.locator("#auto-panel").isHidden());
+        await button("settings").click();
+        await button("start").click();
+      }
       await p
         .locator("#mode")
         .filter({ hasText: "Worker feed" })
         .waitFor({ timeout: 11000 });
       await p.locator("#trace").waitFor();
       assert.equal(await p.locator("#seek").count(), 0);
+      if (fixtureEpoch) {
+        await p.locator("#auto-off").click();
+        await p.locator('#auto-panel[data-state="off"]').waitFor();
+        await p
+          .locator("#mode")
+          .filter({ hasText: "Synthetic replay" })
+          .waitFor();
+        const { desk, mirror } = await (
+          await ctx.request.get(origin + "/api/state")
+        ).json();
+        assert(
+          !desk.armed &&
+            !desk.owned &&
+            !desk.autoStarting &&
+            mirror.active === "DOT44",
+        );
+      }
       await button("account").click();
       if (preview && method === "PAT") {
         // Sign out elsewhere in the same browser. A denied poll must also clear

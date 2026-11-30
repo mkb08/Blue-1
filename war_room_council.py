@@ -328,6 +328,7 @@ class WarRoomCouncil:
         self.audit = []
         self.last_panel = None
         self.segment = None
+        self.segment_number = 0
         self.active = False
         self.authority = authority
         self.read_pin = read_pin or (lambda: self.cfg.meridian_model_hash)
@@ -352,6 +353,7 @@ class WarRoomCouncil:
     def bind(self, segment):
         self.disarm("Market data connection changed.")
         self.segment = segment
+        self.segment_number += 1
         self.last_panel = None
 
     def unbind(self, segment):
@@ -361,7 +363,7 @@ class WarRoomCouncil:
             self.last_panel = None
             self.publish()
 
-    async def arm(self, confirmation):
+    async def arm(self, confirmation, *, before_grant=None):
         if not self.active:
             raise BrokerError("Worker is not observing.")
         s = self.session
@@ -391,14 +393,15 @@ class WarRoomCouncil:
             else "UNKNOWN"
         )
         if (
-            not pin
-            or not self.last_panel
-            or pin != self.last_panel.model_hash
+            not self.last_panel
             or window_start(int(self.segment.now())) != self.last_panel.window
             or not 0 <= self.segment.now() - self.last_panel.epoch <= self.writer.plan.max_gap_s
         ):
+            raise BrokerError("A fresh panel from the current live M5 window is required.")
+        if not pin or pin != self.last_panel.model_hash:
             raise BrokerError(
-                "Approve the current validated model hash in worker configuration first."
+                "No matching local model approval. Review the live model in Learning journal before supplying its hash on the worker.",
+                "ModelNotApproved",
             )
         if (
             feed.wire.closed.is_set()
@@ -418,6 +421,8 @@ class WarRoomCouncil:
             raise BrokerError("Execution is disabled for this account.")
         if confirmation != f"ARM {kind} {s.active_id}":
             raise BrokerError("Confirmation does not match the selected account.")
+        if before_grant is not None:
+            before_grant()  # after both awaits, immediately before issuing any authority
         self.grant = Grant(
             s.active_id,
             s.generation,

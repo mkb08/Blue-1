@@ -6,7 +6,7 @@
 
 **Hosted replay:** [Open Meridian M5](https://meridian-m5-blue1.vercel.app/). **For account sign-in:** follow the [OAuth + PAT private worker setup](docs/worker-sign-in.md). The replay cannot accept account credentials.
 
-**Live demo on your phone, no server or machine plan required:** [Start with Google Cloud Shell](docs/google-cloud-shell.md). Google supplies a free interactive worker and a private Web Preview. Sign in to your Deriv demo account and stop the session when finished; trading stays off. The [GitHub Codespaces setup](docs/phone-demo.md) remains an alternative.
+**Live demo on your phone, no server or machine plan required:** [Start with Google Cloud Shell](docs/google-cloud-shell.md). Google supplies a free interactive worker and a private Web Preview. Sign in to your Deriv demo account and stop the session when finished. Trading stays off by default; [optional supervised demo Autostart](docs/google-cloud-shell.md#optional-turn-demo-trading-on-and-off-from-the-phone) can arm one bounded demo run. The [GitHub Codespaces setup](docs/phone-demo.md) remains an alternative.
 
 **For an offline phone demo:** [download the offline replay (ZIP)](https://github.com/mkb08/Blue-1/raw/refs/heads/arena/d76fd6dd-blue-1/downloads/Meridian-M5-Replay.zip), extract it, and open **`Meridian-M5-Replay.html`** in a web browser. The chart, playback and war room work without the Arena preview link or an account. This is a file download, not a live Vercel deployment.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -119,15 +120,21 @@ def create_preview_app(cfg: Settings, **kwargs) -> FastAPI:
     return app
 
 
-def main() -> None:
+def main(*, demo_trading=False) -> None:
     launch(
         "Google Cloud Shell",
         forwarded_origin,
         verify_private,
         "press Ctrl+C in this terminal",
         preview_app=create_preview_app,
+        demo_trading=demo_trading,
     )
 
 
 if __name__ == "__main__":
-    cli(main)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--demo-trading", action="store_true", help="Offer supervised demo Autostart; initially OFF"
+    )
+    args = parser.parse_args()
+    cli(lambda: main(demo_trading=args.demo_trading))

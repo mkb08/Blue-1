@@ -148,6 +148,80 @@ function statusAt(f) {
       ? "Observing"
       : "Stand aside";
 }
+function autoPanel(d, m) {
+  const panel = $("auto-panel"),
+    acc = m?.accounts.find((a) => a.id === m.active);
+  panel.hidden = !(
+    state.runtime !== "archive" &&
+    d.demoAutostart &&
+    (acc?.kind === "demo" || d.owned)
+  );
+  if (panel.hidden) return;
+  const label = !state.connected
+    ? "Unknown"
+    : d.armed
+      ? "On"
+      : d.autoStarting
+        ? "Starting"
+        : "Off";
+  panel.dataset.state = label.toLowerCase();
+  $("auto-state").textContent = label;
+  $("auto-on").disabled = !(
+    state.connected &&
+    acc?.kind === "demo" &&
+    acc.status === "live" &&
+    d.permitted &&
+    d.autoTicket &&
+    !d.armed &&
+    !d.autoStarting
+  );
+  // Off is safe even when a prior On reply (or poll) was lost. Never require a new confirmation to stop.
+  $("auto-off").disabled = !d.permitted && !d.owned;
+  const text = !state.connected
+    ? "Cannot verify worker status. Reconnect or use Turn off."
+    : d.armed
+      ? "Demo trading is armed for this window. Only qualifying signals can place an order."
+      : d.autoStarting
+        ? "Starting the live feed and checking the trading grant. No order authority yet."
+        : d.fault ||
+          d.autoNotice ||
+          (!d.permitted
+            ? "Select the demo ID allowed by this worker."
+            : acc?.status !== "live"
+              ? "Waiting for a reconciled demo account connection."
+              : d.owned
+                ? "Observation only. Trading is off; Turn off also stops the feed."
+                : "Turn on starts the live feed, council and trading checks together.");
+  if ($("auto-reason").textContent !== text)
+    $("auto-reason").textContent = text;
+}
+function reviewAuto() {
+  const d = state.api.desk,
+    m = state.api.mirror,
+    a = m?.accounts.find((v) => v.id === m.active);
+  if (
+    state.runtime === "archive" ||
+    !state.connected ||
+    !d?.demoAutostart ||
+    !d.permitted ||
+    !d.autoTicket ||
+    a?.kind !== "demo" ||
+    a.status !== "live" ||
+    d.armed ||
+    d.autoStarting
+  )
+    return;
+  dialog(
+    "Turn on demo automation?",
+    `<p>Starts the private worker and 20-agent council for <b>${esc(a.id)}</b>. It will try once to arm trading with <b>demo funds only</b>. The live model must match your local approval.</p>
+    ${facts({ "Maximum stake": `${d.stakeCap} ${a.currency}`, "Daily gross cap": `${d.dailyCap} ${a.currency}`, Grant: `Up to ${d.armSeconds}s, ending at this M5 boundary` })}
+    <p class="callout warn">No automatic renewal. Closing the tab is not a stop command. Turn off stops new orders; it does not cancel or sell positions already open.</p>
+    <form id="auto-form" data-ticket="${esc(d.autoTicket)}"><label for="auto-confirm">Type ARM DEMO ${esc(a.id)}</label>
+      <input class="field" id="auto-confirm" required autocomplete="off" autocapitalize="off" spellcheck="false"><p id="auto-error" class="amber" role="alert"></p>
+      <div class="actionrow"><button class="primary" type="submit">Confirm On</button></div></form>`,
+    "autostart",
+  );
+}
 function header() {
   const m = state.api.mirror,
     d = state.api.desk || {};
@@ -158,7 +232,10 @@ function header() {
   $("mode").classList.toggle("live", state.source === "live" && fresh);
   $("mode").innerHTML =
     `<i></i>${state.source === "live" ? (fresh ? "Worker feed" : "Awaiting fresh frame") : "Synthetic replay"}`;
-  $("kill-switch").hidden = !d.armed;
+  autoPanel(d, m);
+  $("kill-switch").hidden = !d.armed && !d.autoStarting;
+  $("kill-switch").dataset.action = d.demoAutostart ? "auto-off" : "disarm";
+  $("kill-switch").textContent = d.demoAutostart ? "Turn off" : "Disarm worker";
   $("connect-label").textContent = m
     ? "Accounts"
     : state.runtime === "archive"
@@ -602,7 +679,7 @@ function settings() {
       '<p class="callout warn">The selected account is not on MERIDIAN_ACCOUNTS. Configure the allowlist on your own worker.</p>';
   else if (!d.owned) ctrl = act("start", "Start observing", "primary");
   else
-    ctrl = `${act("stop", "Stop worker", "outline danger")} ${d.armed ? act("disarm", "Disarm now", "primary") : state.api.execution_mode !== "off" && d.streamLive ? act("arm-form", "Review arming", "outline") : ""}`;
+    ctrl = `${act("stop", "Stop worker", "outline danger")} ${d.armed ? act("disarm", "Disarm now", "primary") : !d.demoAutostart && state.api.execution_mode !== "off" && d.streamLive ? act("arm-form", "Review arming", "outline") : ""}`;
   dialog(
     "Worker settings",
     `<p>Meridian has its own ledger, risk budget, and account-scoped execution grant.</p>${facts({ Worker: d.state || "idle", Execution: state.api.execution_mode || "off", Authority: d.armed ? "Armed" : "Disarmed", "Daily gross cap": d.dailyCap ?? "—", "Approval source": d.pinSource || "Not configured", Session: state.api.mirror?.active || "Not connected" })}${d.pinSource === "operator file" && d.pinFile ? `<details><summary>Local model approval</summary><p>After independent validation, the operator can place the exact hash in this account’s private MERIDIAN_HOME file. Changing the file is not an order or a grant.</p><code class="code wrap">${esc(d.pinFile)}</code></details>` : ""}<div class="actionrow">${ctrl}</div>${d.fault ? `<p class="amber">${esc(d.fault)}</p>` : ""}${
@@ -673,12 +750,13 @@ function ask(q) {
   if ($("question")) $("question").value = "";
   render();
 }
-async function jsonReq(url, body) {
+async function jsonReq(url, body, signal) {
   const r = await fetch(url, {
     mode: "same-origin",
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
+    signal,
     ...(body === undefined
       ? {}
       : {
@@ -719,6 +797,14 @@ async function liveData() {
 function applyApi(v) {
   const prev = state.api;
   state.api = v;
+  // Reopening an already owned demo run selects its feed, never issues a start/arm request.
+  if (
+    v.desk?.demoAutostart &&
+    v.desk.owned &&
+    !prev.desk?.owned &&
+    state.source !== "live"
+  )
+    setSource("live");
   if (
     !v.desk?.owned ||
     (prev.desk?.owned && prev.desk.lease !== v.desk.lease)
@@ -754,9 +840,12 @@ function sessionEnded() {
 }
 let lastRefresh = 0;
 async function refresh() {
-  const ticket = ++lastRefresh;
+  const ticket = ++lastRefresh,
+    abort = new AbortController();
+  // A stalled mobile poll must not display a stale On indefinitely. Never retry a mutation.
+  const timer = setTimeout(() => abort.abort(), 8000);
   try {
-    const v = await jsonReq("/api/state");
+    const v = await jsonReq("/api/state", undefined, abort.signal);
     if (ticket !== lastRefresh || tear) return;
     state.connected = true;
     applyApi(v);
@@ -765,6 +854,8 @@ async function refresh() {
     state.connected = false;
     if (state.api.protocol && [401, 403].includes(e.status)) sessionEnded();
     else header();
+  } finally {
+    clearTimeout(timer);
   }
 }
 function ws() {
@@ -922,6 +1013,22 @@ document.addEventListener("click", (e) => {
     case "ask-risk":
       ask("Which risk gates failed?");
       break;
+    case "auto-review":
+      reviewAuto();
+      break;
+    case "auto-off":
+      // Do not queue behind the UI busy flag or retry On. This also cancels a pending warm-up.
+      if (state.runtime !== "archive" && state.api.desk?.demoAutostart) {
+        jsonReq("/api/desk/control", { action: "auto-off" })
+          .then(async () => {
+            await refresh();
+            notify(
+              "Demo run stopped. Check Positions for any existing contracts.",
+            );
+          })
+          .catch((err) => notify("Stop not confirmed. " + err.message));
+      }
+      break;
     case "start":
     case "stop":
     case "disarm":
@@ -970,6 +1077,39 @@ document.addEventListener("submit", (e) => {
         location.replace("/");
       } catch (err) {
         if ($("auth-notice")) $("auth-notice").textContent = err.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+  if (e.target.id === "auto-form") {
+    e.preventDefault();
+    if (
+      state.runtime === "archive" ||
+      !state.api.desk?.demoAutostart ||
+      state.busy
+    )
+      return;
+    const form = e.target,
+      button = form.querySelector('[type="submit"]'),
+      confirmation = $("auto-confirm").value,
+      ticket = form.dataset.ticket;
+    button.disabled = true;
+    $("auto-error").textContent = "";
+    run(async () => {
+      try {
+        await jsonReq("/api/desk/control", {
+          action: "auto-on",
+          confirmation,
+          ticket,
+        });
+        closeModal();
+        await refresh();
+        if (state.api.desk?.owned && state.source !== "live") setSource("live");
+      } catch (err) {
+        await refresh();
+        if (form.isConnected) $("auto-error").textContent = err.message;
+        else notify(err.message);
       } finally {
         button.disabled = false;
       }

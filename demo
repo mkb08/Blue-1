@@ -3,6 +3,9 @@
 set -eu
 umask 077
 cd "$(dirname "$0")"
+if [ "$#" -ne 0 ] && ! { [ "$#" -eq 1 ] && [ "$1" = "--demo-trading" ] && [ "${CLOUD_SHELL:-}" = true ]; }; then
+    echo 'Usage: ./demo (observe only), or ./demo --demo-trading in Google Cloud Shell.' >&2; exit 1
+fi
 case "${CLOUD_SHELL:-false}:${CODESPACES:-false}" in
     true:false)
         if [ ! -t 0 ]; then
@@ -28,7 +31,7 @@ case "${CLOUD_SHELL:-false}:${CODESPACES:-false}" in
             fi
             cp requirements.txt .venv/.meridian-requirements
         fi
-        exec .venv/bin/python -m scripts.cloud_shell_demo
+        exec .venv/bin/python -m scripts.cloud_shell_demo "$@"
         ;;
     false:true)
         if [ ! -x .venv/bin/python ]; then

@@ -1,6 +1,6 @@
 # Sign in to the private Meridian worker
 
-**Phone only, no worker computer?** Use the [free Google Cloud Shell quick start](google-cloud-shell.md) instead of configuring a host below. It prints your exact callback and runs one supervised, demo-only worker behind Google sign-in with trading off. [Codespaces](phone-demo.md) is an alternative.
+**Phone only, no worker computer?** Use the [free Google Cloud Shell quick start](google-cloud-shell.md) instead of configuring a host below. It prints your exact callback and runs one supervised, demo-only worker behind Google sign-in with trading off by default. For opt-in demo orders, see [Autostart](google-cloud-shell.md#optional-turn-demo-trading-on-and-off-from-the-phone). [Codespaces](phone-demo.md) is an alternative.
 
 **Where to sign in:** Open your private worker in its own browser tab and select **Connect Deriv**. **Sign in with Deriv** opens Deriv’s OAuth consent screen. If you cancel, the code expires, or the callback fails, the dashboard returns to the sign-in dialog. Select **Use a personal access token (PAT) instead** only if you want to try that method. An OAuth failure never submits a token for you. If the header says **Worker setup** on the [public site](https://meridian-m5-blue1.vercel.app/), you are looking at the replay, not a broker login.
 

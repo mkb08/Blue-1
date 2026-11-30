@@ -47,6 +47,9 @@ logging.getLogger("uvicorn.access").addFilter(CallbackLogFilter())
 @dataclass(repr=False)
 class Browser:
     expires: float
+    auto_offer: tuple[tuple, str] | None = (
+        None  # in-memory review context + opaque single-use ticket
+    )
     pending: LoginAttempt | None = None
     broker: DerivSession | None = None
     notice: str | None = None

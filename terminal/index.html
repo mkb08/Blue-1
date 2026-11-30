@@ -125,6 +125,44 @@
               </button>
             </div>
           </div>
+          <section
+            id="auto-panel"
+            class="auto-panel"
+            aria-label="Demo Autostart"
+            hidden
+          >
+            <div>
+              <div class="eyebrow">Private worker · demo funds only</div>
+              <h2>Autostart <span class="tag" id="auto-state">Off</span></h2>
+              <p id="auto-reason" role="status"></p>
+            </div>
+            <div
+              class="auto-buttons"
+              role="group"
+              aria-label="Demo automation controls"
+            >
+              <button
+                type="button"
+                class="primary"
+                id="auto-on"
+                data-action="auto-review"
+                aria-label="Turn on demo automation"
+                disabled
+              >
+                Turn on
+              </button>
+              <button
+                type="button"
+                class="outline"
+                id="auto-off"
+                data-action="auto-off"
+                aria-label="Turn off demo automation"
+                disabled
+              >
+                Turn off
+              </button>
+            </div>
+          </section>
           <section id="page" aria-label="Workspace view">
             <div class="loading">
               <img src="/meridian.svg" width="36" height="36" alt="" />

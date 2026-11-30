@@ -5,6 +5,7 @@ import itertools
 import json
 import time
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -294,3 +295,70 @@ async def until(predicate, seconds=4):
     async with asyncio.timeout(seconds):
         while not predicate():
             await asyncio.sleep(0.005)
+
+
+@pytest.fixture
+def demo_console(exchange, tmp_path):
+    """Two isolated browser cookie jars -> real demo worker -> fixture REST and local Options WS."""
+    from app import create_app
+    from research_feed import run_live
+
+    def provider(req):
+        assert req.url.host == "api.derivws.com" and req.headers["Deriv-App-ID"] == "test-app"
+        if req.url.path == "/trading/v1/options/accounts":
+            common = {"currency": "USD", "balance": exchange.cash["DOT44"], "status": "active"}
+            rows = [
+                {**common, "account_id": key, "account_type": kind}
+                for key, kind in (("DOT99", "real"), ("DOT44", "demo"))
+            ]
+            return httpx.Response(200, json={"data": rows})
+        assert req.url.path == "/trading/v1/options/accounts/DOT44/otp"
+        return httpx.Response(
+            200,
+            json={
+                "data": {"url": "wss://api.derivws.com/trading/v1/options/ws/demo?otp=test-ticket"}
+            },
+        )
+
+    @asynccontextmanager
+    async def build(*, runner=run_live, **overrides):
+        origin = "https://private.example.test"
+        cfg = Settings(
+            **(
+                {
+                    "public_origin": origin,
+                    "deriv_mode": "pkce",
+                    "deriv_demo_only": True,
+                    "execution_mode": "demo",
+                    "meridian_demo_autostart": True,
+                    "meridian_accounts": "DOT44",
+                    "deriv_pat_app_id": "test-app",
+                    "meridian_home": str(tmp_path),
+                    "ws_requests_per_second": 50,
+                    "ws_timeout_s": 2,
+                }
+                | overrides
+            )
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as upstream:
+
+            def session(cfg, _, **kw):
+                return DerivSession(cfg, upstream, dial=exchange.dial, **kw)
+
+            app = create_app(cfg, broker_factory=session, runner=runner, poll_dashboard=True)
+            args = {
+                "transport": httpx.ASGITransport(app=app),
+                "base_url": origin,
+                "headers": {"Origin": origin},
+            }
+            async with (
+                app.router.lifespan_context(app),
+                httpx.AsyncClient(**args) as client,
+                httpx.AsyncClient(**args) as other,
+            ):
+                for c in (client, other):
+                    await c.get("/api/bootstrap")
+                assert (await client.post("/auth/pat", json={"token": "only-a-fixture"})).is_success
+                yield client, other
+
+    return build

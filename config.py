@@ -33,6 +33,7 @@ class Settings(BaseModel):
     max_proposal_streams: int = Field(default=12, ge=1, le=64)
     session_ttl_s: int = Field(default=3600, ge=60, le=86400)
     # New, isolated, local-only Phase 4 worker. Never defaults to a Phase 2 ledger.
+    meridian_demo_autostart: bool = False  # Capability only; never persist an On grant.
     meridian_home: str = "var/meridian-m5-blue1"
     meridian_accounts: tuple[str, ...] = ()
     meridian_symbols: tuple[str, ...] = ("R_10", "R_25")
@@ -114,7 +115,20 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def demo_observer(self):
-        if self.deriv_demo_only and (self.deriv_mode != "pkce" or self.execution_mode != "off"):
+        if self.meridian_demo_autostart:
+            if not (
+                self.deriv_demo_only
+                and self.deriv_mode == "pkce"
+                and self.execution_mode == "demo"
+                and len(self.meridian_accounts) == 1
+                and self.max_stake <= 1
+                and self.meridian_daily_cap <= 3
+                and self.meridian_arm_s <= 300
+            ):
+                raise ValueError(
+                    "Demo Autostart requires one allowlisted Options demo account and bounded demo execution"
+                )
+        elif self.deriv_demo_only and (self.deriv_mode != "pkce" or self.execution_mode != "off"):
             raise ValueError("The demo observer requires Options/PKCE and execution off")
         return self
 

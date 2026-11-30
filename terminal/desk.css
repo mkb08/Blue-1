@@ -1716,3 +1716,43 @@ footer .led {
   border-color: #865d36;
   color: var(--amber);
 }
+
+/* An operator control, never part of the archive or the replay player. */
+.auto-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 14px 16px;
+  margin: 0 0 16px;
+}
+.auto-panel h2 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 4px 0;
+}
+.auto-panel p {
+  margin: 0;
+  color: var(--mute);
+}
+.auto-panel[data-state="on"] #auto-state {
+  color: var(--green);
+}
+.auto-panel[data-state="starting"] #auto-state {
+  color: var(--amber);
+}
+.auto-buttons {
+  display: flex;
+  gap: 8px;
+}
+.auto-buttons button {
+  min-height: 44px;
+}
+.auto-buttons button:disabled {
+  opacity: 0.48;
+}

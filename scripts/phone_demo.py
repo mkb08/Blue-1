@@ -26,7 +26,7 @@ class SetupError(Exception):
     """Safe operator-facing error; never contains entered values or a remote response."""
 
 
-def configure(origin: str, home: Path) -> Settings:
+def configure(origin: str, home: Path, *, demo_trading=False) -> Settings:
     ids_file = home / "app-ids.env"
     saved = dotenv_values(ids_file, interpolate=False)
     local_ids = {}
@@ -46,7 +46,24 @@ def configure(origin: str, home: Path) -> Settings:
         raise SetupError("Missing OAuth public app ID. Run ./demo again with your registration.")
     if oauth == pat_app:
         raise SetupError("Use the separate PAT app's public ID for the fallback, not the OAuth ID.")
-    account = getpass("Verified demo account ID to observe [first sign-in: press Enter]: ").strip()
+    prompt = (
+        "Verified DEMO account ID for Autostart (required): "
+        if demo_trading
+        else "Verified demo account ID to observe [first sign-in: press Enter]: "
+    )
+    account = getpass(prompt).strip()
+    pin = ""
+    if demo_trading:
+        if not account:
+            raise SetupError(
+                "Autostart needs the verified DEMO ID shown in Accounts. Use plain ./demo for first sign-in."
+            )
+        print(
+            "Only use a model you have independently reviewed on the live demo feed, never the replay."
+        )
+        pin = input(
+            "Approved live model hash for this run [Enter: use local approval file, otherwise observe only]: "
+        ).strip()
     # Construct explicitly. A stale .env.meridian, EXECUTION_MODE, redirect, allowlist,
     # or a model key from another project must not change this demo's authority or cost.
     try:
@@ -54,7 +71,9 @@ def configure(origin: str, home: Path) -> Settings:
             public_origin=origin,
             deriv_mode="pkce",
             deriv_demo_only=True,
-            execution_mode="off",
+            execution_mode="demo" if demo_trading else "off",
+            meridian_demo_autostart=demo_trading,
+            meridian_model_hash=pin,
             deriv_client_id=oauth,
             deriv_pat_app_id=pat_app,
             meridian_accounts=(account,) if account else (),
@@ -62,7 +81,7 @@ def configure(origin: str, home: Path) -> Settings:
         )
     except ValidationError:
         raise SetupError(
-            "Invalid app ID or demo account ID. Check the fields and run ./demo again."
+            "Invalid app ID, demo account ID or model hash. Check the fields and run ./demo again."
         ) from None
     if local_ids:
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -81,6 +100,7 @@ def launch(
     finish: str,
     *,
     preview_app: Callable[[Settings], FastAPI] | None = None,
+    demo_trading: bool = False,
 ) -> None:
     os.umask(0o077)
     origin = get_origin()
@@ -88,7 +108,7 @@ def launch(
         raise SetupError(f"Run ./demo in the interactive {host} terminal.")
     print("Register this exact redirect URL in your Deriv OAuth app (no trailing slash):")
     print(origin + "/auth/callback", flush=True)
-    cfg = configure(origin, HOME)
+    cfg = configure(origin, HOME, demo_trading=demo_trading)
     verify_private(origin)
     # Own this exact loopback port before handing the operator a sign-in address.
     # A second launcher must not point them at a different process already using 8000.
@@ -104,7 +124,12 @@ def launch(
             "\nOpen in a NEW tab of this same browser:",
             origin + ("/preview/check" if preview_app else "/"),
         )
-        print("Trading OFF · active demo accounts only · no paid model calls.")
+        if cfg.meridian_demo_autostart:
+            print(
+                "Demo Autostart is OFF. Only your confirmed On request can arm demo orders; no real accounts or paid model calls."
+            )
+        else:
+            print("Trading OFF · active demo accounts only · no paid model calls.")
         print("PAT fallback:", "available" if cfg.deriv_pat_app_id else "not configured")
         print(
             "Observation:",

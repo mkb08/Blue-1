@@ -99,8 +99,9 @@ def test_only_empty_probe_is_reachable_until_privacy_confirmed(monkeypatch, caps
     assert "test-not-logged" not in captured.out + captured.err
 
 
+@pytest.mark.parametrize("demo_trading", [False, True], ids=["observe", "autostart-off"])
 async def test_cloud_shell_handoff_uses_checked_origin_secure_cookie_and_no_authority(
-    shell, monkeypatch, tmp_path, capsys
+    shell, monkeypatch, tmp_path, capsys, demo_trading
 ):
     monkeypatch.setenv("DERIV_CLIENT_ID", "test-oauth-app")
     monkeypatch.setenv("DERIV_PAT_APP_ID", "test-pat-app")
@@ -110,7 +111,8 @@ async def test_cloud_shell_handoff_uses_checked_origin_secure_cookie_and_no_auth
     monkeypatch.setattr(demo, "HOME", tmp_path)
     monkeypatch.setattr(demo.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(demo.os, "umask", lambda _: None)
-    monkeypatch.setattr(demo, "getpass", lambda _: "")
+    monkeypatch.setattr(demo, "getpass", lambda _: "DOT44" if demo_trading else "")
+    monkeypatch.setattr("builtins.input", lambda _: "")
     checked = []
     apps = []
     reserve = socket.create_server
@@ -126,7 +128,7 @@ async def test_cloud_shell_handoff_uses_checked_origin_secure_cookie_and_no_auth
     monkeypatch.setattr(google, "verify_private", checked.append)
     monkeypatch.setattr(socket, "create_server", listener)
     monkeypatch.setattr(demo.uvicorn.Server, "run", serve)
-    google.main()
+    google.main(demo_trading=demo_trading)
     (app,) = apps
     callback = ORIGIN + "/auth/callback"
     report = capsys.readouterr().out
@@ -153,9 +155,11 @@ async def test_cloud_shell_handoff_uses_checked_origin_secure_cookie_and_no_auth
         assert probe.status_code == 204 and not probe.content and "set-cookie" not in probe.headers
         state = r.json()
         assert (await c.get("/api/state")).json() == state
-        assert state["callback_uri"] == callback and state["execution_mode"] == "off"
+        assert state["callback_uri"] == callback
+        assert state["execution_mode"] == ("demo" if demo_trading else "off")
+        assert state["desk"]["demoAutostart"] == demo_trading and not state["desk"]["armed"]
         assert state["login_configured"] and state["pat_configured"] and state["protocol"] == "pkce"
-        assert not state["desk"]["configured"] and not state["desk"]["notesConfigured"]
+        assert state["desk"]["configured"] == demo_trading and not state["desk"]["notesConfigured"]
         u = urlsplit((await c.get("/auth/login")).headers["location"])
         assert u.netloc == "auth.deriv.com" and parse_qs(u.query)["redirect_uri"] == [callback]
     assert not list(
@@ -175,3 +179,23 @@ def test_shell_wrapper_refuses_ambiguous_or_headless_hosts(tmp_path):
         )
         assert result.returncode != 0 and b"Preparing" not in result.stdout
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("host", "args"),
+    [
+        ({"CODESPACES": "true"}, ["--demo-trading"]),
+        ({"CLOUD_SHELL": "true"}, ["--real-trading"]),
+        ({}, ["--demo-trading"]),
+    ],
+)
+def test_wrapper_refuses_unknown_or_unscoped_trading_flag(host, args):
+    result = subprocess.run(
+        [ROOT / "demo", *args],
+        env=host,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode == 1 and b"Usage:" in result.stderr

@@ -5,9 +5,11 @@ The test server binds only an ephemeral loopback port and stops at test completi
 """
 
 import asyncio
+import hashlib
 import os
 import shutil
 import socket
+import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -23,12 +25,20 @@ from scripts.cloud_shell_demo import create_preview_app
 
 
 @pytest.mark.parametrize(
-    "private_preview", [False, True], ids=["loopback", "https-preview-contract"]
+    ("private_preview", "autostart"),
+    [(False, False), (True, False), (True, True)],
+    ids=["loopback", "https-preview-contract", "demo-autostart"],
 )
 @pytest.mark.skipif(
     os.getenv("MERIDIAN_BROWSER_TEST") != "1", reason="optional mobile Chromium integration"
 )
-async def test_private_worker_mobile_oauth_and_pat(exchange, tmp_path, private_preview):
+async def test_private_worker_mobile_oauth_and_pat(
+    exchange, tmp_path, private_preview, autostart, monkeypatch
+):
+    if autostart:
+        # Exercise one particular M5; a deliberate deadline crossing is tested separately.
+        base, mono = int(time.time()) // 300 * 300 + 60, time.monotonic()
+        monkeypatch.setattr(time, "time", lambda: base + time.monotonic() - mono)
     # HTTPS polling on loopback tests the phone cookie/preview contract, not Google's auth edge.
     tls = {}
     if private_preview:
@@ -136,6 +146,10 @@ async def test_private_worker_mobile_oauth_and_pat(exchange, tmp_path, private_p
                     public_origin=origin,
                     deriv_mode="pkce",
                     deriv_demo_only=True,
+                    execution_mode="demo" if autostart else "off",
+                    meridian_demo_autostart=autostart,
+                    # Explicitly approved cold model for the local fixture only. No qualified signals.
+                    meridian_model_hash=hashlib.sha256(b"{}").hexdigest() if autostart else "",
                     deriv_client_id="browser-app",
                     deriv_pat_app_id="browser-pat-app",
                     meridian_accounts="DOT44",
@@ -155,7 +169,9 @@ async def test_private_worker_mobile_oauth_and_pat(exchange, tmp_path, private_p
                     while not server.started:
                         await asyncio.sleep(0.02)
                 script = Path(__file__).parent / "browser" / "worker-sign-in.cjs"
-                proc = await asyncio.create_subprocess_exec("node", str(script), origin)
+                proc = await asyncio.create_subprocess_exec(
+                    "node", str(script), origin, str(int(time.time() * 1000)) if autostart else "0"
+                )
                 assert await asyncio.wait_for(proc.wait(), 45) == 0
             finally:
                 feed.cancel()

@@ -1,5 +1,7 @@
 """No external network. Real ballots/receipts, private loopback proposals, and durable reservations."""
 
+import asyncio
+import hashlib
 import json
 import shutil
 import time
@@ -40,7 +42,7 @@ BASE = {
 }
 
 
-def quote(qid, at):
+def quote(qid, at, origin="demo_v3"):
     return Record(
         "quote",
         at,
@@ -55,7 +57,7 @@ def quote(qid, at):
             "currency": "USD",
             "spot_time": int(at),
             "spot": "100.03",
-            "origin": "demo_v3",
+            "origin": origin,
         },
         "sample",
         int(at),
@@ -68,7 +70,10 @@ def tick(sym, t, price):
 
 @pytest.fixture(scope="module")
 def prefix(tmp_path_factory):
-    db = tmp_path_factory.mktemp("meridian") / "synthetic.sqlite3"
+    return seed_prefix(tmp_path_factory.mktemp("meridian") / "synthetic.sqlite3", AID, "demo_v3")
+
+
+def seed_prefix(db, account, origin):
     rows = [
         Record("market", START, dict(BASE, symbol="R_10"), "market", 1),
         Record("market", W, dict(BASE, symbol="PEER"), "market", 2),
@@ -79,9 +84,9 @@ def prefix(tmp_path_factory):
             if t >= W:
                 rows.append(tick("PEER", t, "80.01" if t % 2 else "80.00"))
         if t % 300 == 149 and t < E - 1:
-            rows.append(quote(f"{t:032x}", t + 0.25))
+            rows.append(quote(f"{t:032x}", t + 0.25, origin))
     with ResearchStore(db, PLAN) as store:
-        OrderBook(store, AID)
+        OrderBook(store, account)
         DataCollector(store).ingest(sorted(rows, key=lambda r: r.at), through=E - 1)
     return db
 
@@ -462,3 +467,84 @@ async def test_one_attempt_per_window_and_exact_on_time_proof_even_after_rejecti
     with pytest.raises(BrokerError, match="Daily gross"):
         await reserve(at, "1")
     assert await d.w.call(states, d.w) == [("buy", "rejected")]
+
+
+async def test_confirmed_autostart_from_idle_can_send_a_qualified_options_demo_order(
+    demo_console, tmp_path, exchange, monkeypatch
+):
+    # No synthetic votes substituted, no direct call to arm/buy. The click claims a real worker,
+    # and an on-time committed 20-role panel must pass the same book and post-pacing guards.
+    aid = "DOT44"
+    path = tmp_path / (hashlib.sha256(b"meridian-m5:DOT44").hexdigest() + ".sqlite3")
+    seed_prefix(path, aid, "demo_options")
+    with ResearchStore(path, read_only=True) as store:
+        pin = load_evidence(store, "R_10", E - 1).model_hash
+    clock = [E - 0.6]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr("app.ResearchPlan", lambda currency: PLAN)
+    exchange.cash[aid] = 1000
+    exchange.proposal_payout = "2"
+    ready, step, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    councils = []
+
+    async def market(w, cfg, *, session, council, stop, agents, **kw):
+        assert agents and kw["quote_budget"] == 1
+        councils.append(council)
+        seg = MarketSegment(
+            lambda: clock[0], lambda: not stop.is_set(), lambda s, t: True, lambda t: True
+        )
+        council.bind(seg)
+        try:
+            old = await w.call(load_evidence, w.store, "R_10", E - 1)
+            await council.round(old, evaluate(old), None, E - 0.75, seg)
+            ready.set()
+            await step.wait()
+            q = await session.proposal(
+                NoTouchSpec(symbol="R_10", barrier="+0.2", stake="1", duration=10, unit="s")
+            )
+            await w.call(
+                w.collector.ingest,
+                [
+                    quote(q.id, E - 0.55, "demo_options"),
+                    tick("R_10", E, "100.03"),
+                    tick("PEER", E, "80.00"),
+                ],
+                E,
+            )
+            clock[0] = E + 0.35
+            x = await w.call(load_evidence, w.store, "R_10", E)
+            p = evaluate(x, session=session, proposal=q)
+            await w.call(
+                w.collector.ingest, [Record("agent_round", E + 0.25, receipt_for(p), "desk", 1)]
+            )
+            await council.round(x, p, q, E + 0.25, seg)
+            completed.set()
+            await stop.wait()
+        finally:
+            council.unbind(seg)
+
+    async with demo_console(runner=market, meridian_model_hash=pin) as (c, _):
+        route = "/api/desk/control"
+        d = (await c.get("/api/state")).json()["desk"]
+        assert d["demoAutostart"] and not d["owned"] and not d["armed"]
+        on = {"action": "auto-on", "ticket": d["autoTicket"], "confirmation": "ARM DEMO DOT44"}
+        r = await c.post(route, json=on)
+        assert r.is_success and r.json()["autoStarting"] and not r.json()["armed"]
+        await asyncio.wait_for(ready.wait(), 4)
+        await until(councils[0].armed)
+        assert not orders(exchange)
+        assert (await c.post(route, json=on)).status_code == 409  # not a renewable grant
+        step.set()
+        await asyncio.wait_for(completed.wait(), 5)
+        assert [(owner, msg["price"]) for owner, msg in orders(exchange)] == [(aid, 1)]
+        r = await c.post(route, json={"action": "auto-off"})
+        assert r.is_success and not r.json()["armed"] and not r.json()["owned"]
+        assert (await c.post(route, json=on)).status_code == 409
+        assert (await c.post(route, json={"action": "auto-off"})).is_success
+        state = (await c.get("/api/state")).json()
+        assert state["mirror"]["active"] == aid and len(state["mirror"]["positions"]) == 1
+        assert len(orders(exchange)) == 1  # no liquidation on Off
+    with ResearchStore(path, read_only=True) as store:
+        assert [tuple(r) for r in store.db.execute("SELECT action,state FROM council_intents")] == [
+            ("buy", "ack")
+        ]
