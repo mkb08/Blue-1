@@ -52,12 +52,19 @@ async def test_private_worker_mobile_oauth_and_pat(exchange, tmp_path):
             json={
                 "data": [
                     {
+                        "account_id": "DOT99",  # Prefix is not proof: never mirror or request its OTP.
+                        "account_type": "real",
+                        "status": "active",
+                        "currency": "USD",
+                        "balance": 500,
+                    },
+                    {
                         "account_id": "DOT44",
                         "account_type": "demo",
                         "status": "active",
                         "currency": "USD",
                         "balance": 55,
-                    }
+                    },
                 ]
             },
         )
@@ -74,6 +81,7 @@ async def test_private_worker_mobile_oauth_and_pat(exchange, tmp_path):
                 Settings(
                     public_origin=origin,
                     deriv_mode="pkce",
+                    deriv_demo_only=True,
                     deriv_client_id="browser-app",
                     deriv_pat_app_id="browser-pat-app",
                     meridian_accounts="DOT44",

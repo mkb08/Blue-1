@@ -1,0 +1,22 @@
+{
+  "name": "Meridian · private phone demo",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "remoteUser": "vscode",
+  "postCreateCommand": "python -m venv .venv && .venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.txt",
+  "waitFor": "postCreateCommand",
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": { "label": "Meridian phone demo", "protocol": "http", "onAutoForward": "silent" }
+  },
+  "otherPortsAttributes": { "onAutoForward": "ignore" },
+  "customizations": {
+    "codespaces": { "openFiles": ["docs/phone-demo.md"] }
+  },
+  "secrets": {
+    "DERIV_CLIENT_ID": { "description": "Optional here: public app ID from your Deriv OAuth registration. You can enter it later in the demo terminal." },
+    "DERIV_PAT_APP_ID": { "description": "Optional here: public app ID from your separate Deriv PAT app registration. NOT a personal access token." }
+  }
+}

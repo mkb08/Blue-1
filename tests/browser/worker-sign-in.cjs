@@ -91,6 +91,8 @@ async function main() {
         await p.locator("dialog").innerText(),
         new RegExp("via " + method),
       );
+      assert.equal(await p.locator("dialog .accountrow").count(), 1);
+      assert.doesNotMatch(await p.locator("dialog").innerText(), /DOT99/);
       await button("settings").click();
       await button("start").click();
       await p

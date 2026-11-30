@@ -1,0 +1,13 @@
+#!/bin/sh
+# Run in the Codespaces terminal, not on the public replay host.
+set -eu
+cd "$(dirname "$0")"
+if [ "${CODESPACES:-}" != true ]; then
+    echo 'This phone launcher runs inside GitHub Codespaces. See docs/phone-demo.md.' >&2
+    exit 1
+fi
+if [ ! -x .venv/bin/python ]; then
+    echo 'Wait for Codespaces setup to finish. If setup failed, use Codespaces: Rebuild Container.' >&2
+    exit 1
+fi
+exec .venv/bin/python -m scripts.codespace_demo

@@ -296,6 +296,10 @@ class DerivIdentity:
                 aid, kind = row["account_id"], row["account_type"]
                 if not LOGIN_ID.fullmatch(aid) or kind not in {"real", "demo"}:
                     raise BrokerError("Invalid account directory.")
+                # Filter the broker-verified type before mirrors, OTPs or sockets exist.
+                # An ID prefix or the operator's observation allowlist is not proof of type.
+                if self.cfg.deriv_demo_only and (kind != "demo" or row["status"] != "active"):
+                    continue
                 self.accounts[aid] = Account(
                     aid,
                     row["currency"],
@@ -303,6 +307,10 @@ class DerivIdentity:
                     row["status"] == "active",
                     str(row["balance"]),
                     frozenset({"trade"}),
+                )
+            if self.cfg.deriv_demo_only and not self.accounts:
+                raise BrokerError(
+                    "No active Deriv Options demo account was found. No account connected."
                 )
 
     def selectable(self, account_id: str) -> bool:

@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 
 class Settings(BaseModel):
@@ -21,6 +21,7 @@ class Settings(BaseModel):
     deriv_app_id: str = Field(default="", pattern=r"^\d{0,20}$")
     deriv_client_id: str = Field(default="", pattern=r"^[\w-]{0,128}$")
     deriv_pat_app_id: str = Field(default="", pattern=r"^[\w-]{0,128}$")
+    deriv_demo_only: bool = False  # Optional stricter account boundary for the phone demo.
     public_origin: str = "http://localhost:8000"
     deriv_redirect_uri: str = ""
     execution_mode: Literal["off", "demo", "real"] = "off"
@@ -110,6 +111,12 @@ class Settings(BaseModel):
                 raise ValueError("PUBLIC_ORIGIN cannot contain a path")
             return value.rstrip("/")
         return value
+
+    @model_validator(mode="after")
+    def demo_observer(self):
+        if self.deriv_demo_only and (self.deriv_mode != "pkce" or self.execution_mode != "off"):
+            raise ValueError("The demo observer requires Options/PKCE and execution off")
+        return self
 
     @property
     def redirect_uri(self) -> str:
