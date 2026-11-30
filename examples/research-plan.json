@@ -1,0 +1,8 @@
+{
+  "tenors": ["aligned", "1m", "10s", "3t"],
+  "pip_steps": [2, 20],
+  "stake": "1.00",
+  "currency": "USD",
+  "cost": "0.00",
+  "min_windows": 12
+}

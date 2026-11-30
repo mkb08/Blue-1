@@ -1,10 +1,23 @@
 # NOTOUCH · Trading & Research Syndicate
 
-**Phase 1 — account gateway and cognitive router.** A FastAPI session console and an async broker library for Deriv NOTOUCH contracts. No agents are running, no performance claim is made, and the default configuration cannot place or sell a contract.
+**Phases 1–2 — account gateway and read-only learning worker.** The FastAPI session console mirrors Deriv accounts. A separate SQLite-backed worker observes and replays NOTOUCH opportunities, one decision second at a time. No agents are running, no performance claim is made, and the research worker never buys or sells.
 
 Start with the [Self-Learning Architecture Council](docs/learning-council.md): seven mathematical approaches, latency and sample-efficiency trade-offs, the selected hybrid, labels for rejected signals/early exits, and the phased engineering plan. The [protocol decision record](docs/protocols.md) links the official documents and wire schemas reviewed before implementation.
 
-## Run locally
+## Run a Phase 2 experiment
+
+After installing the requirements below, run a credential-free replay:
+
+```sh
+mkdir -p var
+python examples/make_replay.py > var/synthetic.jsonl
+python -m data_collector replay --db var/example.sqlite3 --plan examples/research-plan.json var/synthetic.jsonl
+python -m data_collector lessons --db var/example.sqlite3
+```
+
+The [Phase 2 runbook](docs/phase-2-research.md) covers live read-only collection, matrix queries, capture format, model/exit attribution, restart semantics and the limits of the evidence. Keep synthetic experiments in their own database, separate from operator captures.
+
+## Run the account console locally
 
 Python 3.11+; one long-lived worker. From the repository root:
 
@@ -27,7 +40,7 @@ Set `PUBLIC_ORIGIN` to the exact browser origin (HTTPS except on loopback); it i
 
 ## What actually runs
 
-- `GET /auth/login`, `GET /auth/callback`, same-origin JSON `POST /auth/fallback`, `POST /api/switch`, `POST /auth/logout`, `GET /api/state`, and downstream `WS /ws`. Browser requests are relative to the served origin. The console shows verified real/demo accounts, balances, open contracts and recent account activity. A discovered-only ID is view-only. By design, all platform positions can be mirrored, but only NOTOUCH can be bought/sold by the library.
+- `GET /auth/login`, `GET /auth/callback`, same-origin JSON `POST /auth/fallback`, `POST /api/switch`, `POST /auth/logout`, `GET /api/state`, and downstream `WS /ws`. Browser requests are relative to the served origin. The signed-in header shows each verified Real/Demo account balance in its own currency, updated from the account mirror (with non-live status labelled). The directory switches accounts; the ledger shows open contracts and recent activity. A discovered-only ID is view-only. By design, all platform positions can be mirrored, but only NOTOUCH can be bought/sold by the library.
 - Selectable accounts have isolated feeds. Selecting another account re-authenticates it and reconciles it **before** changing the execution pointer. Research state is not owned by a socket. One reader per connection correlates concurrent requests, routes unsolicited stream updates, performs targeted `forget`, and fails pending operations on disconnect. The supervisor reconnects with backoff, installs account-wide `transaction`/`proposal_open_contract` listeners, loads `portfolio` and the most recent 100 `statement` rows, then applies buffered deltas. Manual actions on Deriv use the same upstream feed. Reconnect is a **snapshot repair**, not a claim to recover every tick lost in a gap.
 - `DerivSession.discover_notouch()` scans `active_symbols` and `contracts_for` with bounded fan-out, retaining provider metadata only for `NOTOUCH` and reporting symbol errors separately. `proposal(NoTouchSpec)` and `stream_proposals(spec)` use the account currency, signed barrier, and **either** `date_expiry` **or** `duration`+`unit`. No invented universal barrier grid. Run parallel stream contexts for different cells; each has one slot for the latest quote, not an unlimited price backlog. `contract_updates(account_id, contract_id)` is a separate, ordered NOTOUCH contract stream: consumer overflow raises an explicit gap instead of silently dropping a resale/breach update.
 - Execution is a **Python-only primitive**, not a web endpoint or agent loop. `buy(quote)` requires a current, unconsumed proposal from that session/generation, a fresh spot timestamp, available funds, stake cap, scope and latency gate. `sell(account_id, contract_id, min_price=0)` checks Deriv's current contract type, ownership context and resale flags. Market sell has no guaranteed fill price. No mutation retries. An ambiguous acknowledgement disarms the account until the operator checks Deriv's official statement and signs in again. `EXECUTION_MODE=off` rejects **both** buys and sells; `demo` permits only virtual accounts; `real` deliberately enables real-money execution too. No Phase 1 process chooses any trade or stake for you.
@@ -86,12 +99,21 @@ requirements{,-dev}.txt          runtime / test dependencies
 pyproject.toml                   test and lint configuration
 docs/learning-council.md         research decision + validation/promotion plan
 docs/protocols.md                official API references and compatibility contract
+docs/phase-2-research.md         research operations and data semantics
 deriv_auth.py                    redirect parsing, state/PKCE, directory, OTP/v3 authorisation
 deriv_wire.py                    paced WebSocket RPC + subscription multiplexing
 deriv_oauth_and_ws.py            scoped account feeds, discovery, quote/order lifecycle
 brain_router.py                  provider pools, backoff, schema validation
 phase1_api.py                    browser sessions, callback and downstream WS routes
 console/session.{html,css,js}     Phase 1 access console (not the war room)
+window_clock_and_matrix.py       aligned M5 clock, causal features, constraint-aware finite grid
+data_collector.py                serial event reducer; live capture, replay, export, matrix and reports
+research_feed.py                 read-only sockets, clock sync, budgeted sampling and fenced reconnect
+research_store.py                WAL ledger, single writer, immutable plans, evidence and outbox reads
+self_learning_engine.py          path index, delayed labels, exit attribution and window/contract autopsies
+survival_model.py                FPT, hierarchical shrinkage, online hazards, purged blend and Hedge
+examples/make_replay.py          deterministic synthetic JSONL generator (no broker connection)
+examples/research-plan.json      small immutable sample plan
 tests/conftest.py                loopback exchange + optional official wire-schema audit
 tests/test_auth.py               OAuth, PKCE/OTP, config and credential pairing
 tests/test_wire.py               request multiplexing, stream teardown and timeouts
@@ -99,10 +121,12 @@ tests/test_broker.py             account isolation, mirroring, pricing and order
 tests/test_brain.py              key/model failover, deadlines, quotas and strict JSON
 tests/test_console.py            browser security, callback lifecycle and end-to-end switch
 
-Planned, not created or run in Phase 1:
-  Phase 2: window_clock_and_matrix.py  recon clock and sparse/executable matrix
-           data_collector.py           sequenced tick/quote/account ledger + SQLite WAL
-           self_learning_engine.py     replay, autopsies, priors/calibration and lessons
+tests/test_window_matrix.py       clock boundaries, opening features, setup tags and contract constraints
+tests/test_shadow_learning.py    first-touch index, ambiguity/censoring, calibration and pooling
+tests/test_research_ledger.py    idempotent causal replay, attribution, posteriors and outbox
+tests/test_research_feed.py      loopback public/v3/private capture, overflow and reconnect
+
+Planned, not created or run in Phases 1–2:
   Phase 3: agents_notouch.py           twenty role-specific tools, forecasts and vetoes
   Phase 4: war_room_council.py         debate, risk gates, consensus and guardian
            app.py / index.html         full timer, heatmap, chat, mirror and learning dashboard
@@ -122,4 +146,4 @@ Tests use synthetic credentials, scripted broker frames and HTTP transports. The
 
 ## Hosting (after Phase 4, with approval)
 
-No Vercel project or deployment is created here. This phase expects one persistent process; multiple Uvicorn workers will not share its in-memory sessions, quote provenance, or broker sockets. A fresh hosted system needs a Vercel web/control surface, an explicitly provisioned long-running broker/learning worker, durable storage for the ledger/model versions and an authenticated channel between them. Do not use an invocation-local filesystem for a durable SQLite ledger. Give each account one fenced execution owner, and externalise encrypted session references if horizontally scaling. [Vercel Function connections have duration and instance-affinity limits](https://vercel.com/kb/guide/do-vercel-serverless-functions-support-websocket-connections); a successful frontend deploy is not evidence that an unattended trading worker can run continuously. Register the final HTTPS callback only after the host and identity boundary are agreed.
+No Vercel project or deployment is created here. The account console expects one persistent session process and the research ledger has one writer; multiple Uvicorn workers will not share its in-memory sessions, quote provenance, or broker sockets. A fresh hosted system needs a Vercel web/control surface, an explicitly provisioned long-running broker/learning worker, durable storage for the ledger/model versions and an authenticated channel between them. Do not use an invocation-local filesystem for a durable SQLite ledger. Give each account one fenced execution owner, and externalise encrypted session references if horizontally scaling. [Vercel Function connections have duration and instance-affinity limits](https://vercel.com/kb/guide/do-vercel-serverless-functions-support-websocket-connections); a successful frontend deploy is not evidence that an unattended trading worker can run continuously. Register the final HTTPS callback only after the host and identity boundary are agreed.

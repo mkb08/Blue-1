@@ -13,6 +13,12 @@ Reviewed before implementation, 2026-11-29. Register **one** app type; choose it
 
 Both use correlated `req_id`, `subscription.id` and `forget`. Discover capabilities per symbol, filter `available` to `NOTOUCH`, then request a real `proposal` for a signed offset and an allowed duration/expiry. Do not assume a symbol supports 1m/tick trades or that distance choices are enumerable. Only buy a fresh proposal **from this account/connection**; never buy by untrusted parameters. `sell` at price 0 means sell at the available bid, not a guaranteed rescue price. All orders are official Deriv messages; there is no local fill simulator. The broker's transaction/portfolio/contract data, not a second platform integration, is the source of truth. Reports rendering, stream delivery, latency, liquidity and early resale availability are outside the app's control.
 
+### Phase 2 market-data supplement
+
+The current [public Options socket](https://developers.deriv.com/docs/options/websocket/) is `wss://api.derivws.com/trading/v1/options/ws/public`. An authenticated OTP socket and the registered v3 socket are separate choices. `time:1` returns the server epoch in whole seconds. `active_symbols` returns the **price increment** in `pip` (v3) or `pip_size` (Options); `contracts_for.available` constrains contract type, spot/forward start, expiry type, duration and sometimes enumerated barriers. The final proposal is authoritative about availability, not a free source of a dense historical price surface.
+
+For both generations, [ticks](https://developers.deriv.com/comparison/ticks/) uses `{"ticks": "R_100", "subscribe": 1}` but the reply is `msg_type: "tick"` with a `tick` object. Its `pip_size` is the **number of decimal places**, not the market's price increment. Validate epoch/quote/symbol; never deduplicate ticks by `tick.id` (a subscription identifier). Keep `subscription.id` for `forget`. See the pinned `time`, `ticks`, `active_symbols`, `contracts_for`, `proposal` and `proposal_open_contract` schemas below. Loopback tests audit both request dialects; they do not establish which combinations or resale facilities are currently available on an operator's account.
+
 ### Primary sources
 
 - Current [OAuth 2.0 login & PKCE](https://developers.deriv.com/docs/intro/oauth/), [Options setup](https://developers.deriv.com/docs/options/), [account schema](https://developers.deriv.com/schemas/get_accounts_response.schema.json), [OTP WebSocket](https://developers.deriv.com/docs/options/websocket/).

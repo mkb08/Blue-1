@@ -13,3 +13,6 @@ __pycache__/
 .vercel/
 
 .cache/
+
+# Local market captures and research reports may contain private financial evidence.
+var/

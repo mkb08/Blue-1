@@ -224,7 +224,8 @@ class Wire:
         self, payload: Json, on_value: Callable, on_error: Callable
     ) -> Subscription:
         rid = next(self.sequence)
-        stream = Subscription(self, rid, next(iter(payload)), on_value, on_error)
+        kind = next(iter(payload))
+        stream = Subscription(self, rid, "tick" if kind == "ticks" else kind, on_value, on_error)
         self.streams[rid] = stream
         try:
             async with asyncio.timeout(self.timeout):

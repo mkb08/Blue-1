@@ -57,7 +57,14 @@ async def test_universe_aligned_and_concurrent_streams(open_session, exchange):
         "CLOSED": "MarketIsClosed"
     }
     assert result["contracts"]["R_100"] == [
-        {"contract_type": "NOTOUCH", "min_contract_duration": "60s", "barriers": 1}
+        {
+            "contract_type": "NOTOUCH",
+            "min_contract_duration": "60s",
+            "max_contract_duration": "3m",
+            "expiry_type": "intraday",
+            "market": "synthetic_index",
+            "barriers": 1,
+        }
     ]
     aligned = spec(duration=None, unit=None, date_expiry=int(time.time()) + 80, barrier="-0.25")
     async with s.stream_proposals(aligned) as upper, s.stream_proposals(spec()) as lower:

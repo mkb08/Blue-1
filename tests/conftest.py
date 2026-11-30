@@ -38,11 +38,17 @@ class Exchange:
         self.drop_buy_ack = False
         self.scopes = ["read", "trade", "trading_information"]
         self.spot_time = None
+        self.server_start = time.monotonic()
+        self.epoch = None
+        self.first_tick = None
 
     async def dial(self, url, pacer, timeout):
         u = urlsplit(url)
         path = "/"
-        if u.path.endswith("/demo"):
+        if u.path.endswith("/public"):
+            assert u.hostname == "api.derivws.com" and not u.query
+            path = "/PUBLIC"
+        elif u.path.endswith("/demo"):
             assert u.hostname == "api.derivws.com" and "otp" in parse_qs(u.query)
             path = "/DOT44"
         else:
@@ -51,7 +57,7 @@ class Exchange:
         return await Wire.open(self.base + path, pacer, timeout)
 
     async def peer(self, ws):
-        aid = "DOT44" if ws.request.path == "/DOT44" else None
+        aid = ws.request.path[1:] if ws.request.path in ("/DOT44", "/PUBLIC") else None
         self.by_socket[ws] = aid
         try:
             async for raw in ws:
@@ -99,11 +105,35 @@ class Exchange:
                     frame[op] = {"contracts": list(self.positions[aid].values())}
                 elif op == "statement":
                     frame[op] = {"transactions": list(reversed(self.journal[aid]))}
+                elif op == "time":
+                    frame[op] = self.server_epoch()
+                elif op == "ticks":
+                    frame["msg_type"] = "tick"
+                    frame["tick"] = (
+                        {
+                            "symbol": msg["ticks"],
+                            "id": sid,
+                            "epoch": self.server_epoch(),
+                            "quote": 100.03,
+                            "pip_size": 2,
+                        }
+                        if self.first_tick is None
+                        else self.first_tick
+                    )
                 elif op == "ping":
                     frame[op] = "pong"
                 elif op == "active_symbols":
-                    key = "underlying_symbol" if aid == "DOT44" else "symbol"
-                    frame[op] = [{key: s} for s in ("R_100", "frxEURUSD", "CLOSED")]
+                    key = "underlying_symbol" if aid in ("DOT44", "PUBLIC") else "symbol"
+                    pip = "pip_size" if key == "underlying_symbol" else "pip"
+                    frame[op] = [
+                        {
+                            key: s,
+                            pip: 0.01,
+                            "exchange_is_open": int(s != "CLOSED"),
+                            "is_trading_suspended": 0,
+                        }
+                        for s in ("R_100", "frxEURUSD", "CLOSED")
+                    ]
                 elif op == "contracts_for":
                     if msg[op] == "CLOSED":
                         frame["error"] = {"code": "MarketIsClosed"}
@@ -114,6 +144,9 @@ class Exchange:
                                 {
                                     "contract_type": "NOTOUCH",
                                     "min_contract_duration": "60s",
+                                    "max_contract_duration": "3m",
+                                    "expiry_type": "intraday",
+                                    "market": "synthetic_index",
                                     "barriers": 1,
                                 }
                             )
@@ -124,7 +157,9 @@ class Exchange:
                         "id": f"{next(self.ids):032x}",
                         "ask_price": msg["amount"],
                         "payout": "1.45",
-                        "spot_time": self.spot_time or int(time.time()),
+                        "spot_time": self.spot_time or self.server_epoch(),
+                        "spot": 100.03,
+                        "date_start": self.server_epoch(),
                     }
                 elif op == "buy":
                     cid = await self.open_position(aid)
@@ -152,11 +187,18 @@ class Exchange:
             self.by_socket.pop(ws, None)
             self.subs.pop(ws, None)
 
+    def server_epoch(self):
+        return (
+            int(time.time())
+            if self.epoch is None
+            else self.epoch + int(time.monotonic() - self.server_start)
+        )
+
     async def push(self, aid, op, value):
         for ws, account in list(self.by_socket.items()):
             if account == aid:
                 for sid, (kind, rid) in list(self.subs[ws].items()):
-                    if op == kind:
+                    if op == kind or (op == "tick" and kind == "ticks"):
                         await ws.send(
                             json.dumps(
                                 {
@@ -219,7 +261,7 @@ async def exchange(request):
     # Optional wire audit against pinned upstream schemas, without fetching during tests.
     validators = {}
     for aid, msg in e.requests:
-        modern = aid == "DOT44"
+        modern = aid in ("DOT44", "PUBLIC")
         root = request.config.getoption("--options-schemas" if modern else "--v3-schemas")
         if root:
             op = next(iter(msg))

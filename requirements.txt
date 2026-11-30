@@ -6,3 +6,6 @@ pydantic>=2.11,<3
 python-dotenv>=1.1,<2
 simplejson>=3.20,<4
 jsonschema[format-nongpl]>=4.24,<5
+
+numpy>=1.26,<3
+scipy>=1.13,<2

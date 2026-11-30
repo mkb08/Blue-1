@@ -52,6 +52,26 @@ function ledger() {
   }
   $("ledger").replaceChildren(table);
 }
+function headerBalances(accounts, disconnected = false) {
+  const list = $("header-balances"),
+    items = document.createDocumentFragment();
+  for (const kind of ["real", "demo"]) {
+    for (const a of accounts.filter((item) => item.kind === kind)) {
+      const label = `${kind.toUpperCase()} · ${a.id}`;
+      const box = node("div", "", "header-balance"),
+        status = disconnected ? "disconnected" : a.status;
+      box.append(
+        node("small", label),
+        node("strong", `${a.balance ?? "—"} ${a.currency}`),
+      );
+      if (status !== "live") box.append(node("span", status));
+      items.append(box);
+    }
+  }
+  list.replaceChildren(items);
+  list.hidden = !list.childElementCount;
+  $("terminal-label").hidden = !list.hidden;
+}
 function paint(d) {
   data = d;
   const m = d.mirror,
@@ -65,6 +85,7 @@ function paint(d) {
     $("credential").disabled = true;
     $("paste").querySelector("button").disabled = true;
   }
+  headerBalances(m?.accounts || []);
   $("logout").hidden = !m;
   $("active").textContent = m?.active || "—";
   $("ping").textContent = m?.ping_ms != null ? `${m.ping_ms} ms` : "—";
@@ -136,6 +157,7 @@ function connect() {
   };
   socket.onclose = () => {
     if (data.mirror) {
+      headerBalances(data.mirror.accounts, true);
       $("status").textContent = "Feed disconnected";
       $("status").className = "badge";
     }

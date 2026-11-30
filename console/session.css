@@ -34,8 +34,10 @@ main {
 .bar {
   display: flex;
   align-items: center;
-  height: 64px;
-  gap: 20px;
+  min-height: 64px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  gap: 8px 20px;
 }
 .brand {
   display: flex;
@@ -419,4 +421,26 @@ button:disabled {
   .ledger {
     margin-top: 14px;
   }
+}
+
+.header-balances {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+}
+.header-balance {
+  border-left: 1px solid #657068;
+  padding-left: 12px;
+  font: 12px/1.4 var(--mono);
+}
+.header-balance small,
+.header-balance span {
+  display: block;
+  color: #c3ccc4;
+  font: 9px/1.4 var(--mono);
+}
+.header-balance strong {
+  color: var(--green);
 }
