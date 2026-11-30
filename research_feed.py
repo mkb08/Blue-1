@@ -1,4 +1,4 @@
-"""Narrow read-only network adapter for the Phase 2 worker; no order verbs or LLM calls."""
+"""Market capture and sealed-panel delivery. A separately owned Meridian council is opt-in."""
 
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ import re
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from dataclasses import dataclass
 
 import httpx
 
@@ -212,6 +214,14 @@ async def price(wire, spec, account, legacy):
         raise BrokerError("Incomplete research proposal.", "InvalidQuote") from None
 
 
+@dataclass(frozen=True, slots=True)
+class MarketSegment:
+    now: Callable
+    alive: Callable
+    current: Callable
+    stable: Callable
+
+
 async def capture_connection(
     wire,
     writer,
@@ -225,8 +235,11 @@ async def capture_connection(
     queue_limit=8192,
     agents=False,
     price_session=None,
+    council=None,
 ):
     """Observe one dedicated connection. Disconnect/overflow forces a new capture segment."""
+    if council and (not agents or not account or not price_session):
+        raise ValueError("A council requires the selected, private agent feed")
     if agents and str(writer.path) == ":memory:":
         raise ValueError("Live agents need a WAL file for their independent reader")
     plan = writer.plan
@@ -243,14 +256,56 @@ async def capture_connection(
     rng = random.Random()
     desk_queue = asyncio.Queue(maxsize=1)
     missed_rounds = 0
+    completions = {}
+    last_tick = {}
+    universe_at = -1.0
+    last_mark = {}
+    mark_queue = asyncio.Queue(maxsize=256)
+
+    def alive():
+        return (
+            not broken.is_set()
+            and not wire.closed.is_set()
+            and not stop.is_set()
+            and still_selected()
+        )
+
+    def current(symbol, cutoff):
+        tick = last_tick.get(symbol)
+        return (
+            alive()
+            and symbol in live_markets
+            and tick is not None
+            and 0 <= int(cutoff) - tick[0] <= plan.max_gap_s
+            and tick[1] <= cutoff
+        )
+
+    segment = MarketSegment(clock.now, alive, current, lambda cutoff: universe_at <= cutoff)
+
+    async def marks():
+        while True:
+            row, at = await mark_queue.get()
+            cid = row["contract_id"]
+            if last_mark.get(cid) == at:
+                await council.mark(
+                    account.id, row, at, segment, lambda cid=cid, at=at: last_mark.get(cid) == at
+                )
 
     scoped = OrderedDict()  # in-memory only: receipt -> genuine session-owned Proposal
+
+    summaries = {}  # accessed only by the serial desk reader, never by an HTTP request
 
     def read_frame(symbol, epoch):
         from agent_evidence import load_evidence
 
         with ResearchStore(writer.path, read_only=True) as reader:
-            return load_evidence(reader, symbol, epoch)
+            x = load_evidence(reader, symbol, epoch)
+            if council:
+                from terminal_projection import learning_view
+
+                if symbol not in summaries or summaries[symbol][0] != x.clock.start:
+                    summaries[symbol] = x.clock.start, learning_view(reader, symbol, x.clock.start)
+            return x, summaries[symbol][1] if council else None
 
     async def desk():
         from agent_feedback import receipt_for
@@ -261,7 +316,7 @@ async def capture_connection(
         while True:
             epoch, names = await desk_queue.get()
             for symbol in names:
-                x = await asyncio.to_thread(read_frame, symbol, epoch)
+                x, lessons = await asyncio.to_thread(read_frame, symbol, epoch)
                 c = x.subject
                 quote = (
                     scoped.get((symbol, c.tenor, signed(c.offset), c.price.at))
@@ -273,7 +328,24 @@ async def capture_connection(
                 panel = await evaluate_async(x, session=price_session, proposal=quote)
                 body = receipt_for(panel)
                 if body and still_selected() and not stop.is_set():
-                    emit("agent_round", body)
+                    completed = asyncio.get_running_loop().create_future() if council else None
+                    at = emit("agent_round", body, completed)
+                    if completed is not None and at is not None:
+                        await completed
+                        if not alive():
+                            return
+                        cid = await council.round(x, panel, quote, at, segment, lessons)
+                        if cid is not None and alive():
+                            try:
+                                position(
+                                    await wire.request(
+                                        {"proposal_open_contract": 1, "contract_id": cid}
+                                    )
+                                )
+                            except BrokerError as exc:
+                                LOG.warning("Awaiting official position stream (%s)", exc.code)
+                elif council and alive():
+                    await council.round(x, panel, None, clock.now(), segment, lessons)
 
     def failed(err):
         nonlocal fault
@@ -281,12 +353,18 @@ async def capture_connection(
             fault = err
             broken.set()
 
-    def emit(kind, body):
+    def emit(kind, body, completed=None):
+        nonlocal universe_at
         if broken.is_set():
             return
         try:
             at = clock.now()
-            queue.put_nowait(Record(kind, at, body, source, next(seq), time.monotonic_ns()))
+            if kind in {"segment", "gap", "market", "inactive", "tick", "quote", "contract"}:
+                universe_at = at
+            n = next(seq)
+            queue.put_nowait(Record(kind, at, body, source, n, time.monotonic_ns()))
+            if completed is not None:
+                completions[n] = completed
             return at
         except asyncio.QueueFull:
             failed(BrokerError("Research queue overflow.", "Overflow"))
@@ -306,10 +384,20 @@ async def capture_connection(
                     break
                 batch.append(item)
             await writer.call(writer.collector.ingest, batch)
+            if council:
+                for item in batch:
+                    f = completions.pop(item.seq, None)
+                    if f is not None and not f.done():
+                        f.set_result(True)
+                    if item.kind == "contract" and not broken.is_set():
+                        try:
+                            mark_queue.put_nowait((item.body, item.at))
+                        except asyncio.QueueFull:
+                            failed(BrokerError("Guardian behind receipt stream.", "Overflow"))
             if agents:
                 for item in batch:
                     epoch = int(item.at)
-                    if item.kind != "advance" or epoch % 300 < 120:
+                    if item.kind != "advance" or (not council and epoch % 300 < 120):
                         continue
                     if desk_queue.full():
                         desk_queue.get_nowait()
@@ -329,7 +417,9 @@ async def capture_connection(
             if row["epoch"] > clock.now() + 1:
                 failed(BrokerError("Tick ahead of exchange clock.", "ClockSkew"))
                 return
-            emit("tick", {"symbol": symbol, "epoch": row["epoch"], "price": str(row["quote"])})
+            at = emit("tick", {"symbol": symbol, "epoch": row["epoch"], "price": str(row["quote"])})
+            if at is not None:
+                last_tick[symbol] = row["epoch"], at
         except (KeyError, TypeError, ValueError):
             failed(BrokerError("Missing tick fields; segment is incomplete.", "MissingTick"))
 
@@ -352,7 +442,16 @@ async def capture_connection(
             for k in POC_FIELDS
             if row.get(k) is not None
         }
-        emit("contract", dict(body, scope=account.id))
+        if council:
+            link = council.link(account.id, body)
+            if link:
+                body["link"] = link
+        at = emit("contract", dict(body, scope=account.id))
+        if council and at is not None:
+            last_mark[body["contract_id"]] = at
+            if len(last_mark) > 1024:
+                for cid in list(last_mark)[:256]:
+                    last_mark.pop(cid, None)
 
     async def register(previous=()):
         catalogue, errors = await discover(wire, legacy, set(symbols or ()), plan.currency)
@@ -506,6 +605,9 @@ async def capture_connection(
             asyncio.create_task(c)
             for c in (timer(), refresh(), wire.closed.wait(), broken.wait(), stop.wait())
         ]
+        if council:
+            council.bind(segment)
+            background.append(asyncio.create_task(marks()))
         if agents:
             background.append(asyncio.create_task(desk()))
         done, _ = await asyncio.wait([*background, consumer], return_when=asyncio.FIRST_COMPLETED)
@@ -518,6 +620,8 @@ async def capture_connection(
         raise
     finally:
         broken.set()
+        if council:
+            council.unbind(segment)
         for task in [*background, *quotes]:
             task.cancel()
         await asyncio.gather(*background, *quotes, return_exceptions=True)
@@ -576,6 +680,7 @@ async def run_live(
     stop=None,
     dial=Wire.open,
     agents=False,
+    council=None,
 ):
     """Optional signed-in Phase 1 session. Only its authorised read/price socket is used."""
     stop = stop or asyncio.Event()
@@ -615,6 +720,7 @@ async def run_live(
                 account=account,
                 agents=agents,
                 price_session=session if agents else None,
+                council=council,
                 still_selected=lambda generation=generation, account=account: (
                     not session
                     or (

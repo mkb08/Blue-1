@@ -56,17 +56,23 @@ class Browser:
         self.event = asyncio.Event()
 
 
-def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> FastAPI:
+def create_app(
+    cfg: Settings | None = None, *, broker_factory=DerivSession, workspace=None
+) -> FastAPI:
     cfg = cfg or Settings.load()
+    cookie_name = COOKIE if workspace is None else "meridian_m5_session"
     sessions: dict[str, Browser] = {}
     pacer = Pacer(cfg.ws_requests_per_second)
 
     async def retire(sid):
         s = sessions.pop(sid, None)
         if s:
+            s.expires = 0  # revoke any grant immediately, before waiting for an in-flight route
             s.changed()
             async with s.lock:
                 s.pending = None
+                if workspace:
+                    await workspace.detach(s)
                 if s.broker:
                     await s.broker.close()
                     s.broker = None
@@ -92,7 +98,7 @@ def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> F
                 await asyncio.gather(*(retire(k) for k in tuple(sessions)))
 
     app = FastAPI(
-        title="NOTOUCH · Phase 1",
+        title="Meridian M5" if workspace else "NOTOUCH · Phase 1",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -100,7 +106,7 @@ def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> F
     )
 
     def lookup(req, create=False):
-        sid = req.cookies.get(COOKIE)
+        sid = req.cookies.get(cookie_name)
         s = sessions.get(sid)
         if not s or time.monotonic() >= s.expires:
             if not create:
@@ -113,7 +119,7 @@ def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> F
 
     def cookie(response, sid):
         response.set_cookie(
-            COOKIE,
+            cookie_name,
             sid,
             max_age=cfg.session_ttl_s,
             httponly=True,
@@ -125,6 +131,7 @@ def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> F
 
     def snapshot(s):
         return {
+            **({"desk": workspace.summary(s)} if workspace else {}),
             "protocol": cfg.deriv_mode,
             "execution_mode": cfg.execution_mode,
             "login_configured": bool(
@@ -168,7 +175,7 @@ def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> F
     @app.get("/")
     async def home(req: Request):
         sid, _ = lookup(req, create=True)
-        return cookie(FileResponse(STATIC / "session.html"), sid)
+        return cookie(FileResponse(workspace.index if workspace else STATIC / "session.html"), sid)
 
     @app.get("/api/state")
     async def state(req: Request):
@@ -203,6 +210,8 @@ def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> F
                             "No matching sign-in in this browser. Start again or use the paste form."
                         )
                     attempt.verify(creds.state)
+                if workspace and s.broker:
+                    await workspace.detach(s)  # never keep trading through replacement sign-in
                 new = broker_factory(cfg, req.app.state.http, pacer=pacer, changed=s.changed)
                 await new.login(creds, attempt)
                 if sessions.get(sid) is not s or time.monotonic() >= s.expires:
@@ -261,6 +270,8 @@ def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> F
             try:
                 if not isinstance(data.get("account_id"), str):
                     raise BrokerError("Select an authorised account.")
+                if workspace and data["account_id"] != s.broker.active_id:
+                    await workspace.detach(s)
                 await s.broker.switch(data["account_id"])
             except BrokerError as err:
                 raise HTTPException(409, str(err)) from None
@@ -272,12 +283,12 @@ def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> F
         sid, _ = lookup(req)
         await retire(sid)
         response = JSONResponse({"ok": True})
-        response.delete_cookie(COOKIE, path="/")
+        response.delete_cookie(cookie_name, path="/")
         return response
 
     @app.websocket("/ws")
     async def mirror(ws: WebSocket):
-        sid = ws.cookies.get(COOKIE)
+        sid = ws.cookies.get(cookie_name)
         s = sessions.get(sid)
         if not s or ws.headers.get("origin") != cfg.public_origin or time.monotonic() >= s.expires:
             await ws.close(code=1008)
@@ -295,7 +306,16 @@ def create_app(cfg: Settings | None = None, *, broker_factory=DerivSession) -> F
         except (WebSocketDisconnect, OSError):
             return
 
-    app.mount("/console", StaticFiles(directory=STATIC), name="console")
+    if workspace:
+
+        @app.get("/api/bootstrap")
+        async def bootstrap(req: Request):
+            sid, s = lookup(req, create=True)
+            return cookie(JSONResponse(snapshot(s)), sid)
+
+        workspace.install(app, lookup, body)
+    else:
+        app.mount("/console", StaticFiles(directory=STATIC), name="console")
     return app
 
 

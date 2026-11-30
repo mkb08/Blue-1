@@ -26,6 +26,8 @@ from research_store import ResearchStore, digest, pack
 from survival_model import first_passage, predictive_credibility
 from window_clock_and_matrix import quantity, signed
 
+BINDING_ROLES = frozenset({1, 3, 5, 12, 13, 14, 15, 19})
+
 Status = Literal["observe", "support", "oppose", "abstain", "veto"]
 Scalar = str | int | float | bool | None
 
@@ -819,8 +821,9 @@ def arbiter(b):
             received_roles=len(ops),
             eligible_for_debate=False,
         )
-    gates = {1, 3, 5, 12, 13, 14, 15, 19}
-    blocked = [s for s in ops if s.status == "veto" or (s.agent in gates and s.status != "support")]
+    blocked = [
+        s for s in ops if s.status == "veto" or (s.agent in BINDING_ROLES and s.status != "support")
+    ]
     families = defaultdict(list)
     for s in ops:
         if s.p_survive is not None:

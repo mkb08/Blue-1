@@ -150,6 +150,7 @@ class AccountFeed:
         self.error: str | None = None
         self.ping_ms: float | None = None
         self.last_ping = 0.0
+        self.risk_revision = 0
         self.positions: dict[str, Json] = {}
         self.activity: OrderedDict[str, Json] = OrderedDict()
 
@@ -162,6 +163,8 @@ class AccountFeed:
             ):
                 acc = self.identity.accounts[aid]
                 if row.get("balance") is not None:
+                    if aid == self.account.id:
+                        self.risk_revision += 1
                     acc.balance = str(money(row["balance"]))
                     acc.currency = row.get("currency", acc.currency)
 
@@ -173,6 +176,7 @@ class AccountFeed:
     def _position(self, row):
         if not isinstance(row, dict) or row.get("contract_id") is None:
             return
+        self.risk_revision += 1
         cid = str(row["contract_id"])
         if row.get("is_sold") == 1 or row.get("status") in {"sold", "lost", "won", "cancelled"}:
             self.positions.pop(cid, None)
@@ -185,6 +189,7 @@ class AccountFeed:
     def _transaction(self, row, *, historical=False):
         if not isinstance(row, dict) or row.get("transaction_id") is None:
             return  # subscription acknowledgement (no transaction yet)
+        self.risk_revision += 1
         tx = public_fields(row, TX_FIELDS)
         tx["action"] = row.get("action", row.get("action_type"))
         if tx["action"] == "sell" and not historical:
@@ -649,7 +654,7 @@ class DerivSession:
                     raise OrderUncertain() from None
             raise
 
-    async def buy(self, quote: Proposal) -> Json:
+    async def buy(self, quote: Proposal, *, before_send=None) -> Json:
         async with self._lock:
             feed, wire = self._context()
 
@@ -675,12 +680,20 @@ class DerivSession:
                     self.cfg.max_stake, quote.spec.stake, money(feed.account.balance)
                 ):
                     raise BrokerError("Quote exceeds stake or available funds.")
+                if before_send:
+                    before_send()
                 del self._quotes[quote.id]
 
             return await self._order(feed, wire, {"buy": quote.id, "price": quote.ask}, guard)
 
     async def sell(
-        self, account_id: str, contract_id: int, min_price: Decimal = Decimal(0)
+        self,
+        account_id: str,
+        contract_id: int,
+        min_price: Decimal = Decimal(0),
+        *,
+        before_send=None,
+        verify_mark=None,
     ) -> Json:
         async with self._lock:
             feed, wire = self._context()
@@ -703,8 +716,13 @@ class DerivSession:
             ):
                 raise BrokerError("Only an open, resellable NOTOUCH contract may be sold.")
 
+            if verify_mark:
+                verify_mark(row)
+
             def guard():
                 self._guard(feed, wire)
+                if before_send:
+                    before_send()
                 current = feed.positions.get(str(contract_id), {})
                 if (
                     current.get("contract_type") != "NOTOUCH"

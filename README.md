@@ -1,6 +1,19 @@
-# NOTOUCH · Trading & Research Syndicate
+# Meridian M5 · NOTOUCH research terminal
 
-**Phases 1–3 — account gateway, learning worker and 20-agent NOTOUCH research desk.** The FastAPI console mirrors Deriv accounts. A separate SQLite-backed worker observes and replays opportunities. Twenty local specialists can assess each sealed decision second, record timely survival forecasts, and explain why a trade should be skipped. The desk never buys or sells; a research opinion is not evidence of a profitable edge.
+**Phase 4:** the market dashboard, five-turn war room and account-scoped worker are implemented. The public-facing app is **Meridian M5** (project identity `meridian-m5-blue1`). Its static replay has no account, trade endpoints or secrets. The separately run private worker is disarmed by default; a high survival forecast or council ruling alone is never an order.
+
+## Open Meridian M5
+
+```sh
+# Static replay: no dependencies beyond Node and Python, no credentials
+node terminal/build.mjs
+python -m http.server 8080 --bind 127.0.0.1 --directory terminal/public
+# Open http://localhost:8080
+```
+
+The replay contains two synthetic assets, 18 checkpoints each, all 20 reports, dated lessons and a scrub/play control. Inspect a heatmap cell, follow the debate in **War room**, or ask the local desk why a gate failed. Replay chat cannot send an order.
+
+For the **private** operator dashboard use Python 3.11+, install `requirements.txt`, copy `.env.example` to **`.env.meridian`**, and run `python -m app` on a private machine. Leave `EXECUTION_MODE=off`. See the [Phase 4 operator and deployment runbook](docs/phase-4-meridian.md) for account setup, ledger isolation, the explicit grant, execution interlocks, synthetic acceptance tests, and the static-only Vercel build. The research CLI and legacy account console remain available below.
 
 Start with the [Self-Learning Architecture Council](docs/learning-council.md): seven mathematical approaches, latency and sample-efficiency trade-offs, the selected hybrid, labels for rejected signals/early exits, and the phased engineering plan. The [protocol decision record](docs/protocols.md) links the official documents and wire schemas reviewed before implementation.
 
@@ -26,9 +39,9 @@ python -m agents_notouch inspect --db var/example.sqlite3 --symbol R_10 \
   --epoch 1800000120 --tenor 10s --offset +0.20
 ```
 
-This returns all 20 opinions with evidence, abstentions and vetoes. No API keys are required. The [Phase 3 runbook](docs/phase-3-agents.md) maps the roles to their tools, gives a synthetic on-time **and late** voting example, and covers the guardian, account auditor, optional model commentary and `live --agents` shadow collector. **Phase 4's debate, execution loop and dashboard are not enabled.**
+This returns all 20 opinions with evidence, abstentions and vetoes. No API keys are required. The [Phase 3 runbook](docs/phase-3-agents.md) maps the roles to their tools, gives a synthetic on-time **and late** voting example, and covers the guardian, account auditor, optional model commentary and `live --agents` shadow collector. Phase 3 tools remain advisory, including inside the Meridian worker.
 
-## Run the account console locally
+## Run the legacy account console locally
 
 Python 3.11+; one long-lived worker. From the repository root:
 
@@ -54,7 +67,7 @@ Set `PUBLIC_ORIGIN` to the exact browser origin (HTTPS except on loopback); it i
 - `GET /auth/login`, `GET /auth/callback`, same-origin JSON `POST /auth/fallback`, `POST /api/switch`, `POST /auth/logout`, `GET /api/state`, and downstream `WS /ws`. Browser requests are relative to the served origin. The signed-in header shows each verified Real/Demo account balance in its own currency, updated from the account mirror (with non-live status labelled). The directory switches accounts; the ledger shows open contracts and recent activity. A discovered-only ID is view-only. By design, all platform positions can be mirrored, but only NOTOUCH can be bought/sold by the library.
 - Selectable accounts have isolated feeds. Selecting another account re-authenticates it and reconciles it **before** changing the execution pointer. Research state is not owned by a socket. One reader per connection correlates concurrent requests, routes unsolicited stream updates, performs targeted `forget`, and fails pending operations on disconnect. The supervisor reconnects with backoff, installs account-wide `transaction`/`proposal_open_contract` listeners, loads `portfolio` and the most recent 100 `statement` rows, then applies buffered deltas. Manual actions on Deriv use the same upstream feed. Reconnect is a **snapshot repair**, not a claim to recover every tick lost in a gap.
 - `DerivSession.discover_notouch()` scans `active_symbols` and `contracts_for` with bounded fan-out, retaining provider metadata only for `NOTOUCH` and reporting symbol errors separately. `proposal(NoTouchSpec)` and `stream_proposals(spec)` use the account currency, signed barrier, and **either** `date_expiry` **or** `duration`+`unit`. No invented universal barrier grid. Run parallel stream contexts for different cells; each has one slot for the latest quote, not an unlimited price backlog. `contract_updates(account_id, contract_id)` is a separate, ordered NOTOUCH contract stream: consumer overflow raises an explicit gap instead of silently dropping a resale/breach update.
-- Execution is a **Python-only primitive**, not a web endpoint or agent loop. `buy(quote)` requires a current, unconsumed proposal from that session/generation, a fresh spot timestamp, available funds, stake cap, scope and latency gate. `sell(account_id, contract_id, min_price=0)` checks Deriv's current contract type, ownership context and resale flags. Market sell has no guaranteed fill price. No mutation retries. An ambiguous acknowledgement disarms the account until the operator checks Deriv's official statement and signs in again. `EXECUTION_MODE=off` rejects **both** buys and sells; `demo` permits only virtual accounts; `real` deliberately enables real-money execution too. No Phase 1 process chooses any trade or stake for you.
+- In the legacy console, execution is a **Python-only primitive**, not a web endpoint or agent loop. The separate Meridian worker wraps this primitive in a durable order reservation and checks again after pacing. `buy(quote)` requires a current, unconsumed proposal from that session/generation, a fresh spot timestamp, available funds, stake cap, scope and latency gate. `sell(account_id, contract_id, min_price=0)` checks Deriv's current contract type, ownership context and resale flags. Market sell has no guaranteed fill price. No mutation retries. An ambiguous acknowledgement disarms the account until the operator checks Deriv's official statement and signs in again. `EXECUTION_MODE=off` rejects **both** buys and sells; `demo` permits only virtual accounts; `real` deliberately enables real-money execution too. No Phase 1 process chooses any trade or stake for you.
 
 ### Reusable interfaces
 
@@ -148,9 +161,13 @@ tests/test_agents_notouch.py     role semantics, cutoff invariance, warm/cold ev
 tests/test_agent_feedback.py     receipt deadlines, learning attribution and shadow worker
 tests/test_agent_risk.py         bid/hold, real socket binding on loopback and isolated commentary
 
-Planned, not created or run in Phases 1–3:
-  Phase 4: war_room_council.py         debate, risk gates, consensus and guardian
-           app.py / index.html         full timer, heatmap, chat, mirror and learning dashboard
+war_room_council.py              five-turn debate, explicit grants, durable entry/exit reservations
+app.py / terminal_projection.py    private persistent worker, same-origin controls and projection
+terminal/                        Meridian M5 terminal; allowlisted static build for Vercel
+examples/build_terminal_replay.py deterministic, synthetic-only public tape compiler
+docs/phase-4-meridian.md          operator controls, risk fences, hosting identity and acceptance
+tests/test_meridian_{council,terminal}.py  warm loopback orders and worker/ledger isolation
+tests/browser/meridian.cjs        optional offline Chromium acceptance
 ```
 
 ## Verification
@@ -165,6 +182,8 @@ For a wire-shape audit, add `--v3-schemas=/path/to/websockets/config/v3 --option
 
 Tests use synthetic credentials, scripted broker frames and HTTP transports. They do **not** sign in to Deriv, call paid model APIs, or move money. For an operator acceptance check: leave `EXECUTION_MODE=off`, register the callback, sign in to demo, confirm currency/balance against Deriv, manually open/close a small **demo** position on Deriv if desired, confirm the same contract/transaction IDs arrive, interrupt the network, then confirm portfolio repair, quote invalidation and account isolation. Test real accounts read-only. Never infer fill confirmation from a timeout.
 
-## Hosting (after Phase 4, with approval)
+## Hosting boundary
 
-No Vercel project or deployment is created here. The account console expects one persistent session process and the research ledger has one writer; multiple Uvicorn workers will not share its in-memory sessions, quote provenance, or broker sockets. A fresh hosted system needs a Vercel web/control surface, an explicitly provisioned long-running broker/learning worker, durable storage for the ledger/model versions and an authenticated channel between them. Do not use an invocation-local filesystem for a durable SQLite ledger. Give each account one fenced execution owner, and externalise encrypted session references if horizontally scaling. [Vercel Function connections have duration and instance-affinity limits](https://vercel.com/kb/guide/do-vercel-serverless-functions-support-websocket-connections); a successful frontend deploy is not evidence that an unattended trading worker can run continuously. Register the final HTTPS callback only after the host and identity boundary are agreed.
+Only the seven allowlisted files built from **`terminal/`** belong on Vercel, in a fresh project named **`meridian-m5-blue1`**. Do not deploy the repository root, reuse another project link, assign an existing domain, or copy environment variables. No live worker, private ledger or account session is part of the static deployment. See [the isolation checklist](docs/phase-4-meridian.md#hosting-without-mixing-projects).
+
+Live account sockets, a single fenced order owner and SQLite need a persistent private host and durable storage. A successful frontend deployment is not a live-market or latency test. [Vercel's WebSocket guidance](https://vercel.com/kb/guide/do-vercel-serverless-functions-support-websocket-connections) describes the serverless connection boundary.

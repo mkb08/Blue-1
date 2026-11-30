@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#101319" />
+    <meta
+      name="description"
+      content="Meridian M5 · NOTOUCH market research, agent deliberations and prequential learning."
+    />
+    <title>Meridian M5 · Research terminal</title>
+    <link rel="icon" href="/meridian.svg" />
+    <link rel="stylesheet" href="/desk.css" />
+    <script defer src="/desk.js"></script>
+  </head>
+  <body>
+    <a href="#content" class="skip">Skip to workspace</a>
+    <div class="shell">
+      <aside class="rail" id="rail">
+        <a class="brand" href="#overview" aria-label="Meridian M5 overview"
+          ><img src="/meridian.svg" alt="" width="35" height="35" /><b
+            >Meridian</b
+          ><span>M5</span></a
+        >
+        <div class="railbody">
+          <div class="navlabel">Workspace</div>
+          <nav aria-label="Workspace">
+            <a href="#overview" data-nav="overview"
+              ><svg><use href="/icons.svg#overview" /></svg>Overview</a
+            ><a href="#room" data-nav="room"
+              ><svg><use href="/icons.svg#room" /></svg>War room<span
+                class="navcount"
+                >20</span
+              ></a
+            ><a href="#matrix" data-nav="matrix"
+              ><svg><use href="/icons.svg#matrix" /></svg>Contract matrix</a
+            >
+          </nav>
+          <div class="navlabel">Intelligence</div>
+          <nav aria-label="Intelligence">
+            <a href="#positions" data-nav="positions"
+              ><svg><use href="/icons.svg#wallet" /></svg>Positions</a
+            ><a href="#learning" data-nav="learning"
+              ><svg><use href="/icons.svg#learn" /></svg>Learning journal</a
+            >
+          </nav>
+          <div class="railbottom">
+            <div class="engine">
+              <div>
+                <i class="led"></i><b id="engine-mode">Research engine</b>
+              </div>
+              <small id="engine-info">NOTOUCH protocol</small>
+              <div class="enginewave" aria-hidden="true"></div>
+            </div>
+            <button class="railsettings" data-action="settings">
+              <svg><use href="/icons.svg#settings" /></svg>Worker settings
+            </button>
+            <div class="railfoot">
+              <span>MERIDIAN TERMINAL</span><span>v1.0</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <button
+        class="scrim"
+        id="scrim"
+        aria-label="Close navigation"
+        hidden
+      ></button>
+      <div class="main">
+        <header class="top">
+          <button
+            class="iconbutton mobile-nav"
+            data-action="menu"
+            aria-label="Open navigation"
+          >
+            <svg><use href="/icons.svg#menu" /></svg>
+          </button>
+          <div class="crumb">
+            Workspace <span>/</span> <b id="crumb">Overview</b>
+          </div>
+          <div class="topright">
+            <span class="mode" id="mode"><i></i> Synthetic replay</span>
+            <button
+              class="outline armed-stop"
+              id="kill-switch"
+              data-action="disarm"
+              hidden
+            >
+              Disarm worker
+            </button>
+            <div id="balances"></div>
+            <button class="connect" data-action="account">
+              <svg><use href="/icons.svg#link" /></svg
+              ><span id="connect-label">Worker setup</span>
+            </button>
+          </div>
+        </header>
+        <main id="content" tabindex="-1">
+          <div class="intro">
+            <div>
+              <div class="eyebrow">
+                <span class="sigil">//</span>
+                <span id="eyebrow">Research terminal</span>
+              </div>
+              <h1 id="title">Market overview</h1>
+              <p id="subtitle">
+                Market telemetry and council intelligence for the active M5
+                window.
+              </p>
+            </div>
+            <div class="context">
+              <label class="sr" for="symbol">Research symbol</label>
+              <div class="selectwrap">
+                <svg><use href="/icons.svg#wave" /></svg
+                ><select id="symbol" aria-label="Research symbol"></select>
+              </div>
+              <button
+                class="outline sourcebutton"
+                data-action="source"
+                id="source-button"
+              >
+                <svg><use href="/icons.svg#archive" /></svg>Data source
+              </button>
+            </div>
+          </div>
+          <section id="page" aria-label="Workspace view">
+            <div class="loading">
+              <img src="/meridian.svg" width="36" height="36" alt="" />
+              <div>Loading research workspace…</div>
+            </div>
+          </section>
+          <footer>
+            <span
+              ><i class="led"></i> Meridian M5 <b>/</b> Research terminal</span
+            ><span id="foot-source">No orders from replay</span>
+          </footer>
+        </main>
+      </div>
+    </div>
+    <dialog id="modal">
+      <div class="dialog-head">
+        <span class="eyebrow"><span class="sigil">//</span> Meridian M5</span
+        ><button
+          class="iconbutton"
+          data-action="close"
+          aria-label="Close dialog"
+        >
+          <svg><use href="/icons.svg#cross" /></svg>
+        </button>
+      </div>
+      <div id="dialog-body"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <noscript
+      >This research workspace needs JavaScript. No trading is possible without
+      a verified operator worker.</noscript
+    >
+  </body>
+</html>

@@ -31,6 +31,14 @@ class Settings(BaseModel):
     ws_timeout_s: float = Field(default=12, gt=0, le=60)
     max_proposal_streams: int = Field(default=12, ge=1, le=64)
     session_ttl_s: int = Field(default=3600, ge=60, le=86400)
+    # New, isolated, local-only Phase 4 worker. Never defaults to a Phase 2 ledger.
+    meridian_home: str = "var/meridian-m5-blue1"
+    meridian_accounts: tuple[str, ...] = ()
+    meridian_symbols: tuple[str, ...] = ("R_10", "R_25")
+    meridian_quote_budget: int = Field(default=1, ge=0, le=8)
+    meridian_model_hash: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
+    meridian_daily_cap: Decimal = Field(default=Decimal(3), gt=0, max_digits=16, decimal_places=8)
+    meridian_arm_s: int = Field(default=300, ge=10, le=1800)
     gemini_api_keys: tuple[SecretStr, ...] = ()
     groq_api_keys: tuple[SecretStr, ...] = ()
     nvidia_api_keys: tuple[SecretStr, ...] = ()
@@ -43,6 +51,8 @@ class Settings(BaseModel):
     brain_attempts: int = Field(default=5, ge=1, le=20)
 
     @field_validator(
+        "meridian_accounts",
+        "meridian_symbols",
         "gemini_api_keys",
         "groq_api_keys",
         "nvidia_api_keys",
@@ -56,6 +66,15 @@ class Settings(BaseModel):
         if isinstance(value, str):
             return tuple(dict.fromkeys(p.strip() for p in value.split(",") if p.strip()))
         return value
+
+    @field_validator("meridian_symbols", "meridian_accounts")
+    @classmethod
+    def identifiers(cls, items, info):
+        if info.field_name == "meridian_symbols" and not 1 <= len(items) <= 8:
+            raise ValueError("Select one to eight observed symbols")
+        if len(items) > 64 or any(not re.fullmatch(r"[A-Za-z0-9_]{2,30}", s) for s in items):
+            raise ValueError("Invalid Meridian identifiers")
+        return items
 
     @field_validator("gemini_models", "groq_models", "nvidia_models")
     @classmethod

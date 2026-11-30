@@ -36,6 +36,7 @@ class Exchange:
         self.journal = defaultdict(list)
         self.ids = itertools.count(901)
         self.drop_buy_ack = False
+        self.proposal_payout = "1.45"
         self.scopes = ["read", "trade", "trading_information"]
         self.spot_time = None
         self.server_start = time.monotonic()
@@ -156,7 +157,7 @@ class Exchange:
                     frame[op] = {
                         "id": f"{next(self.ids):032x}",
                         "ask_price": msg["amount"],
-                        "payout": "1.45",
+                        "payout": self.proposal_payout,
                         "spot_time": self.spot_time or self.server_epoch(),
                         "spot": 100.03,
                         "date_start": self.server_epoch(),

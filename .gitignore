@@ -16,3 +16,6 @@ __pycache__/
 
 # Local market captures and research reports may contain private financial evidence.
 var/
+
+# Staged allowlisted replay frontend only; rebuilt on Vercel.
+terminal/public/
