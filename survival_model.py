@@ -50,6 +50,15 @@ def clip(x, low=-4.0, high=4.0):
     return min(high, max(low, x))
 
 
+def predictive_credibility(log_weights, participants):
+    """Normalise window-frozen Hedge credit over the participating predictors only."""
+    weights = {
+        i: math.exp(clip(log_weights.get(i, 0.0), -20.0, 0.0)) for i in sorted(set(participants))
+    }
+    total = sum(weights.values())
+    return {i: w / total for i, w in weights.items()}
+
+
 def design(frame, offset, horizon):
     sigma = frame.sigma
     drift = frame.velocity * (1 if offset > 0 else -1)
@@ -267,6 +276,6 @@ class SurvivalModel:
         self.priors.clear()
 
     def credibility(self, regime, participants):
-        ids = set(participants)
-        w = {i: math.exp(self.hedge.get(regime, {}).get(str(i), 0.0)) for i in ids}
-        return {i: x / sum(w.values()) for i, x in w.items()}
+        return predictive_credibility(
+            {int(i): w for i, w in self.hedge.get(regime, {}).items()}, participants
+        )

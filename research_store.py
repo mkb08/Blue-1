@@ -23,6 +23,8 @@ def digest(text):
 DDL = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ingest(source TEXT, seq INTEGER, at REAL NOT NULL, hash TEXT NOT NULL, kind TEXT NOT NULL, mono_ns INTEGER, data TEXT NOT NULL, PRIMARY KEY(source,seq));
+CREATE INDEX IF NOT EXISTS agent_market_journal ON ingest(json_extract(data,'$.symbol'),at) WHERE kind IN ('market','inactive');
+CREATE INDEX IF NOT EXISTS agent_poc_journal ON ingest(json_extract(data,'$.contract_ref'),at) WHERE kind='contract';
 CREATE TABLE IF NOT EXISTS markets(symbol TEXT PRIMARY KEY, since REAL NOT NULL, pip TEXT NOT NULL, offers TEXT NOT NULL, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ticks(id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, epoch INTEGER NOT NULL, price TEXT NOT NULL, at REAL NOT NULL, mono_ns INTEGER, source TEXT NOT NULL, seq INTEGER NOT NULL, UNIQUE(source,seq));
 CREATE INDEX IF NOT EXISTS tick_path ON ticks(symbol,epoch,id);
@@ -39,6 +41,7 @@ CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY, frame INTEGER NOT NUL
 CREATE INDEX IF NOT EXISTS pending_window ON signals(symbol,w,second);
 CREATE INDEX IF NOT EXISTS cluster_size ON signals(w,eligible,parent,child);
 CREATE TABLE IF NOT EXISTS votes(signal INTEGER REFERENCES signals(id), agent INTEGER, p REAL NOT NULL, at REAL NOT NULL, PRIMARY KEY(signal,agent));
+CREATE TABLE IF NOT EXISTS agent_rounds(signal INTEGER REFERENCES signals(id),snapshot TEXT NOT NULL,at REAL NOT NULL,state TEXT NOT NULL,credited_agents TEXT NOT NULL DEFAULT '[]',PRIMARY KEY(signal,snapshot));
 CREATE TABLE IF NOT EXISTS decisions(signal INTEGER PRIMARY KEY REFERENCES signals(id), verdict TEXT NOT NULL, reason TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outcomes(signal INTEGER PRIMARY KEY REFERENCES signals(id), state TEXT NOT NULL, reason TEXT, entry_epoch INTEGER, end_epoch INTEGER, barrier TEXT, closest_epoch INTEGER, clearance TEXT, mae TEXT, touch_epoch INTEGER, event_fraction REAL, hold_pnl TEXT, resolved INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS learning_targets(signal INTEGER PRIMARY KEY REFERENCES signals(id), y INTEGER NOT NULL, source TEXT NOT NULL, observed INTEGER NOT NULL, version INTEGER NOT NULL REFERENCES model_versions(id));
@@ -47,6 +50,7 @@ CREATE TABLE IF NOT EXISTS control_queue(quote INTEGER PRIMARY KEY REFERENCES qu
 CREATE TABLE IF NOT EXISTS controls(quote INTEGER PRIMARY KEY REFERENCES quotes(id), w INTEGER, symbol TEXT, state TEXT, pnl TEXT, resolved INTEGER,regime TEXT, length INTEGER);
 CREATE TABLE IF NOT EXISTS autopsies(symbol TEXT, w INTEGER, revision INTEGER NOT NULL, report TEXT NOT NULL, PRIMARY KEY(symbol,w));
 CREATE TABLE IF NOT EXISTS lessons_outbox(id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, w INTEGER NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, version INTEGER NOT NULL REFERENCES model_versions(id), message TEXT NOT NULL, payload TEXT NOT NULL, key TEXT NOT NULL UNIQUE);
+CREATE INDEX IF NOT EXISTS agent_lessons ON lessons_outbox(symbol,kind,at);
 CREATE TABLE IF NOT EXISTS consumers(name TEXT PRIMARY KEY,last_id INTEGER NOT NULL);
 -- Execution evidence is separate from forecasts: keyed by salted opaque references, not account IDs.
 CREATE TABLE IF NOT EXISTS contracts(ref TEXT PRIMARY KEY, owner TEXT NOT NULL, symbol TEXT NOT NULL, signal INTEGER REFERENCES signals(id), start INTEGER NOT NULL, entry_epoch INTEGER, expiry INTEGER, entry TEXT, barrier TEXT, buy_price TEXT, payout TEXT, currency TEXT,tick_count INTEGER,commission TEXT, status TEXT NOT NULL, exit_epoch INTEGER, sell_price TEXT, profit TEXT);

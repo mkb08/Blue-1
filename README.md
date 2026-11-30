@@ -1,6 +1,6 @@
 # NOTOUCH · Trading & Research Syndicate
 
-**Phases 1–2 — account gateway and read-only learning worker.** The FastAPI session console mirrors Deriv accounts. A separate SQLite-backed worker observes and replays NOTOUCH opportunities, one decision second at a time. No agents are running, no performance claim is made, and the research worker never buys or sells.
+**Phases 1–3 — account gateway, learning worker and 20-agent NOTOUCH research desk.** The FastAPI console mirrors Deriv accounts. A separate SQLite-backed worker observes and replays opportunities. Twenty local specialists can assess each sealed decision second, record timely survival forecasts, and explain why a trade should be skipped. The desk never buys or sells; a research opinion is not evidence of a profitable edge.
 
 Start with the [Self-Learning Architecture Council](docs/learning-council.md): seven mathematical approaches, latency and sample-efficiency trade-offs, the selected hybrid, labels for rejected signals/early exits, and the phased engineering plan. The [protocol decision record](docs/protocols.md) links the official documents and wire schemas reviewed before implementation.
 
@@ -16,6 +16,17 @@ python -m data_collector lessons --db var/example.sqlite3
 ```
 
 The [Phase 2 runbook](docs/phase-2-research.md) covers live read-only collection, matrix queries, capture format, model/exit attribution, restart semantics and the limits of the evidence. Keep synthetic experiments in their own database, separate from operator captures.
+
+## Inspect the Phase 3 agents
+
+Using the synthetic Phase 2 database above:
+
+```sh
+python -m agents_notouch inspect --db var/example.sqlite3 --symbol R_10 \
+  --epoch 1800000120 --tenor 10s --offset +0.20
+```
+
+This returns all 20 opinions with evidence, abstentions and vetoes. No API keys are required. The [Phase 3 runbook](docs/phase-3-agents.md) maps the roles to their tools, gives a synthetic on-time **and late** voting example, and covers the guardian, account auditor, optional model commentary and `live --agents` shadow collector. **Phase 4's debate, execution loop and dashboard are not enabled.**
 
 ## Run the account console locally
 
@@ -100,6 +111,7 @@ pyproject.toml                   test and lint configuration
 docs/learning-council.md         research decision + validation/promotion plan
 docs/protocols.md                official API references and compatibility contract
 docs/phase-2-research.md         research operations and data semantics
+docs/phase-3-agents.md           20 roles, read-only review, feedback and validation runbook
 deriv_auth.py                    redirect parsing, state/PKCE, directory, OTP/v3 authorisation
 deriv_wire.py                    paced WebSocket RPC + subscription multiplexing
 deriv_oauth_and_ws.py            scoped account feeds, discovery, quote/order lifecycle
@@ -112,7 +124,14 @@ research_feed.py                 read-only sockets, clock sync, budgeted samplin
 research_store.py                WAL ledger, single writer, immutable plans, evidence and outbox reads
 self_learning_engine.py          path index, delayed labels, exit attribution and window/contract autopsies
 survival_model.py                FPT, hierarchical shrinkage, online hazards, purged blend and Hedge
+agents_notouch.py                ordered tool roster, typed panel, local review and CLI
+agent_evidence.py                point-in-time catalogue, prices, mature episodes, lessons and POC
+agent_risk.py                    transient session audit, capped sizing and sellable-mark valuation
+agent_validation.py              clustered 500-window replay checks and purged challenger tests
+agent_feedback.py                typed receipt ingestion, idempotent forecast credit and scorecard
+agent_commentary.py              bounded, schema-checked, optional language annotations
 examples/make_replay.py          deterministic synthetic JSONL generator (no broker connection)
+examples/make_agent_replay.py    synthetic prequential on-time/late agent receipts
 examples/research-plan.json      small immutable sample plan
 tests/conftest.py                loopback exchange + optional official wire-schema audit
 tests/test_auth.py               OAuth, PKCE/OTP, config and credential pairing
@@ -125,9 +144,11 @@ tests/test_window_matrix.py       clock boundaries, opening features, setup tags
 tests/test_shadow_learning.py    first-touch index, ambiguity/censoring, calibration and pooling
 tests/test_research_ledger.py    idempotent causal replay, attribution, posteriors and outbox
 tests/test_research_feed.py      loopback public/v3/private capture, overflow and reconnect
+tests/test_agents_notouch.py     role semantics, cutoff invariance, warm/cold evidence and arbiter
+tests/test_agent_feedback.py     receipt deadlines, learning attribution and shadow worker
+tests/test_agent_risk.py         bid/hold, real socket binding on loopback and isolated commentary
 
-Planned, not created or run in Phases 1–2:
-  Phase 3: agents_notouch.py           twenty role-specific tools, forecasts and vetoes
+Planned, not created or run in Phases 1–3:
   Phase 4: war_room_council.py         debate, risk gates, consensus and guardian
            app.py / index.html         full timer, heatmap, chat, mirror and learning dashboard
 ```

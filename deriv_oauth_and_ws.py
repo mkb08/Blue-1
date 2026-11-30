@@ -87,6 +87,7 @@ class Proposal:
     spot: Decimal | None = None
     date_start: int | None = None
     date_expiry: int | None = None
+    currency: str | None = None
 
 
 POSITION_FIELDS = [
@@ -245,14 +246,18 @@ class AccountFeed:
             fn(row)
         buffered = None
 
+        sent = 0.0
+
         def ping_sent():
-            self.last_ping = time.monotonic()  # exclude the local request pacing queue
+            nonlocal sent
+            sent = time.monotonic()  # exclude the local request pacing queue
 
         while not wire.closed.is_set():
             if self.identity.expires is not None and time.monotonic() >= self.identity.expires:
                 raise BrokerError("Deriv token expired. Sign in again.", "InvalidToken")
             await wire.request({"ping": 1}, guard=ping_sent)
-            self.ping_ms = (time.monotonic() - self.last_ping) * 1000
+            self.last_ping = sent
+            self.ping_ms = (time.monotonic() - sent) * 1000
             self.status, self.error = "live", None
             self.changed()
             if first is not None and not first.done():
@@ -413,6 +418,26 @@ class DerivSession:
             raise Disconnected()
         return feed, feed.wire
 
+    def owns_current_quote(self, quote: Proposal) -> bool:
+        """Read-only provenance check; neither consumes a quote nor authorises a purchase."""
+        feed = self.feeds.get(self.active_id)
+        return bool(
+            not self._lock.locked()
+            and feed
+            and feed.wire
+            and feed.status == "live"
+            and not feed.wire.closed.is_set()
+            and self._quotes.get(quote.id) is quote
+            and quote.account_id == self.active_id
+            and quote.currency == feed.account.currency
+            and quote.generation == self.generation
+            and quote.connection is feed.wire.epoch
+        )
+
+    @property
+    def orders_uncertain(self) -> bool:
+        return self.active_id in self._uncertain_accounts
+
     async def discover_notouch(self) -> Json:
         feed, wire = self._context()
         symbols = await wire.request({"active_symbols": "brief", "contract_type": ["NOTOUCH"]})
@@ -438,9 +463,11 @@ class DerivSession:
             raise BrokerError("Account changed during discovery.")
         return {"contracts": contracts, "errors": errors}
 
-    def _remember(self, spec, row, feed, wire, generation) -> Proposal:
+    def _remember(self, spec, row, feed, wire, generation, currency) -> Proposal:
         if generation != self.generation or self._context()[1] is not wire:
             raise BrokerError("Quote from a superseded connection.")
+        if currency != feed.account.currency:
+            raise BrokerError("Account currency changed while pricing.")
         ask, payout = money(row.get("ask_price")), money(row.get("payout"))
         if (
             not isinstance(row.get("id"), str)
@@ -461,6 +488,7 @@ class DerivSession:
             money(row["spot"]) if row.get("spot") is not None else None,
             row.get("date_start"),
             row.get("date_expiry"),
+            currency,
         )
         self._quotes[q.id] = q
         self._quotes.move_to_end(q.id)
@@ -471,8 +499,9 @@ class DerivSession:
     async def proposal(self, spec: NoTouchSpec) -> Proposal:
         feed, wire = self._context()
         generation = self.generation
-        row = await wire.request(spec.message(feed.account, self.cfg.deriv_mode))
-        return self._remember(spec, row, feed, wire, generation)
+        request = spec.message(feed.account, self.cfg.deriv_mode)
+        row = await wire.request(request)
+        return self._remember(spec, row, feed, wire, generation, request["currency"])
 
     @asynccontextmanager
     async def _observe(self, build, project, *, latest_only):
@@ -532,9 +561,17 @@ class DerivSession:
     @asynccontextmanager
     async def stream_proposals(self, spec: NoTouchSpec) -> AsyncIterator[AsyncIterator[Proposal]]:
         """One bounded latest-quote iterator per cell. Multiple contexts run concurrently."""
+        currency = None
+
+        def build(feed):
+            nonlocal currency
+            msg = spec.message(feed.account, self.cfg.deriv_mode)
+            currency = msg["currency"]
+            return msg
+
         async with self._observe(
-            lambda f: spec.message(f.account, self.cfg.deriv_mode),
-            lambda r, f, w, g: self._remember(spec, r, f, w, g),
+            build,
+            lambda r, f, w, g: self._remember(spec, r, f, w, g, currency),
             latest_only=True,
         ) as updates:
             yield updates
@@ -623,6 +660,7 @@ class DerivSession:
                     or quote.connection is not wire.epoch
                     or quote.generation != self.generation
                     or quote.account_id != self.active_id
+                    or quote.currency != feed.account.currency
                 ):
                     raise BrokerError("Unknown, consumed or wrong-account NOTOUCH quote.")
                 ttl = self.cfg.quote_ttl_s

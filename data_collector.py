@@ -57,6 +57,8 @@ POC_FIELDS = [
     "sell_price",
     "profit",
     "is_valid_to_sell",
+    "is_expired",
+    "is_sold",
     "tick_count",
     "tick_passed",
     "commission",
@@ -167,6 +169,10 @@ class DataCollector:
                 "contracts": market_rows(m),
                 "open": bool(b.get("open", True)),
             }
+        elif kind == "agent_round":
+            from agent_feedback import Receipt
+
+            body = Receipt.model_validate(b).model_dump()
         elif kind == "contract":
             if b.get("contract_type") != "NOTOUCH":
                 return replace(record, body={"contract_type": None})
@@ -234,7 +240,8 @@ class DataCollector:
                         continue
                     if at < last or (
                         at <= self.cursor
-                        and record.kind not in ("vote", "decision", "gap", "contract", "advance")
+                        and record.kind
+                        not in ("agent_round", "vote", "decision", "gap", "contract", "advance")
                     ):
                         raise ValueError(
                             "Cannot insert observations behind the sealed receipt watermark"
@@ -250,10 +257,9 @@ class DataCollector:
                     ):
                         self._market(b, at)
                         self._advance(math.ceil(at) - 1)
-                    elif record.kind in ("gap", "segment", "tick"):
-                        self._record(record)
-                        self._advance(math.ceil(at) - 1)
                     else:
+                        # Seal strictly earlier seconds first. A newly received gap or
+                        # late tick must not change a model/lesson at an earlier cutoff.
                         self._advance(math.ceil(at) - 1)
                         self._record(record)
                     self.db.execute(
@@ -332,6 +338,13 @@ class DataCollector:
             self.db.execute("UPDATE markets SET enabled=0 WHERE symbol=?", (symbol,))
         elif kind == "quote":
             self._quote(b, at)
+        elif kind == "agent_round":
+            from agent_feedback import record_receipt
+
+            if b["epoch"] > at:
+                raise ValueError("Future agent frame")
+            self._advance(b["epoch"])
+            record_receipt(self.store, b, at)
         elif kind in ("vote", "decision"):
             epoch = integer(b["epoch"])
             if not epoch <= at < epoch + 1:
@@ -386,8 +399,8 @@ class DataCollector:
                 symbol,
                 window_start(int(start)),
                 "quarantine",
-                max(self.cursor, int(end)),
-                self._version(self.cursor),
+                int(at),
+                self._version(int(at)),
                 msg,
                 {"reason": reason},
                 "quarantine:gap",
@@ -490,6 +503,8 @@ class DataCollector:
             not closed
             and b.get("current_spot_time") is not None
             and b.get("is_valid_to_sell") == 1
+            and b.get("is_sold") != 1
+            and b.get("is_expired") != 1
             and 0 <= at - epoch <= self.plan.max_gap_s
         )
         end = (
@@ -968,6 +983,11 @@ def main(argv=None):
         if name == "replay":
             p.add_argument("capture", type=Path)
         if name == "live":
+            p.add_argument(
+                "--agents",
+                action="store_true",
+                help="Run the 20 local shadow specialists; journal on-time predictive votes. No orders or LLM calls.",
+            )
             p.add_argument(
                 "--symbol",
                 action="append",

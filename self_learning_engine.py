@@ -206,8 +206,8 @@ class LearningEngine:
         gaps = [
             tuple(r)
             for r in self.db.execute(
-                "SELECT start,end FROM gaps WHERE symbol=? AND start<=? AND end>=?",
-                (symbol, until, start),
+                "SELECT start,end FROM gaps WHERE symbol=? AND start<=? AND end>=? AND at<=?",
+                (symbol, until, start, now),
             )
         ]
         return IndexedPath(ticks, gaps, self.plan.max_gap_s, now)
@@ -564,8 +564,8 @@ class LearningEngine:
         ).fetchone()
         conditioning = json.loads(frame[0]) if frame else {}
         tick_count = self.db.execute(
-            "SELECT COUNT(*) FROM ticks WHERE symbol=? AND epoch>=? AND epoch<?",
-            (symbol, w, w + 300),
+            "SELECT COUNT(*) FROM ticks WHERE symbol=? AND epoch>=? AND epoch<? AND at<=?",
+            (symbol, w, w + 300, now),
         ).fetchone()[0]
         body = {
             "counts": dict(totals),
@@ -602,8 +602,8 @@ class LearningEngine:
             early_control=self.compare_early(symbol, w),
             no_trade_pnl="0",
             gap_count=self.db.execute(
-                "SELECT count(*) FROM gaps WHERE symbol=? AND end>=? AND start<?",
-                (symbol, w, w + 300),
+                "SELECT count(*) FROM gaps WHERE symbol=? AND end>=? AND start<? AND at<=?",
+                (symbol, w, w + 300, now),
             ).fetchone()[0],
             recon_quotes=[
                 dict(r)

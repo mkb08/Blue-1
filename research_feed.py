@@ -12,6 +12,7 @@ import random
 import re
 import time
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 
@@ -222,8 +223,12 @@ async def capture_connection(
     still_selected=lambda: True,
     stop=None,
     queue_limit=8192,
+    agents=False,
+    price_session=None,
 ):
     """Observe one dedicated connection. Disconnect/overflow forces a new capture segment."""
+    if agents and str(writer.path) == ":memory:":
+        raise ValueError("Live agents need a WAL file for their independent reader")
     plan = writer.plan
     clock = await ExchangeClock.sync(wire)
     stop = stop or asyncio.Event()
@@ -236,6 +241,39 @@ async def capture_connection(
     subs = {}
     quotes = set()
     rng = random.Random()
+    desk_queue = asyncio.Queue(maxsize=1)
+    missed_rounds = 0
+
+    scoped = OrderedDict()  # in-memory only: receipt -> genuine session-owned Proposal
+
+    def read_frame(symbol, epoch):
+        from agent_evidence import load_evidence
+
+        with ResearchStore(writer.path, read_only=True) as reader:
+            return load_evidence(reader, symbol, epoch)
+
+    async def desk():
+        from agent_feedback import receipt_for
+        from agents_notouch import evaluate_async
+
+        # Entirely separate from the WAL writer. A slow round has its real
+        # completion receipt, never a timestamp copied from its input.
+        while True:
+            epoch, names = await desk_queue.get()
+            for symbol in names:
+                x = await asyncio.to_thread(read_frame, symbol, epoch)
+                c = x.subject
+                quote = (
+                    scoped.get((symbol, c.tenor, signed(c.offset), c.price.at))
+                    if c and c.price
+                    else None
+                )
+                if not still_selected():
+                    return
+                panel = await evaluate_async(x, session=price_session, proposal=quote)
+                body = receipt_for(panel)
+                if body and still_selected() and not stop.is_set():
+                    emit("agent_round", body)
 
     def failed(err):
         nonlocal fault
@@ -247,13 +285,14 @@ async def capture_connection(
         if broken.is_set():
             return
         try:
-            queue.put_nowait(
-                Record(kind, clock.now(), body, source, next(seq), time.monotonic_ns())
-            )
+            at = clock.now()
+            queue.put_nowait(Record(kind, at, body, source, next(seq), time.monotonic_ns()))
+            return at
         except asyncio.QueueFull:
             failed(BrokerError("Research queue overflow.", "Overflow"))
 
     async def consume():
+        nonlocal missed_rounds
         while True:
             item = await queue.get()
             if item is None:
@@ -267,6 +306,15 @@ async def capture_connection(
                     break
                 batch.append(item)
             await writer.call(writer.collector.ingest, batch)
+            if agents:
+                for item in batch:
+                    epoch = int(item.at)
+                    if item.kind != "advance" or epoch % 300 < 120:
+                        continue
+                    if desk_queue.full():
+                        desk_queue.get_nowait()
+                        missed_rounds += 1
+                    desk_queue.put_nowait((epoch, tuple(sorted(live_markets))))
             if done:
                 return
 
@@ -354,10 +402,31 @@ async def capture_connection(
             {"date_expiry": target} if target else {"duration": int(tenor[:-1]), "unit": tenor[-1]}
         )
         spec = NoTouchSpec(symbol=symbol, barrier=off, stake=plan.stake, **timing)
+        bound = None
         try:
-            body.update(
-                await price(wire, spec, account or Account("", plan.currency, None, False), legacy)
-            )
+            if price_session:
+                if not still_selected():
+                    return
+                # Spend the *same* quote slot on the reconciled account wire. No
+                # second quote request and no order method on the agent interface.
+                bound = await price_session.proposal(spec)
+                if not still_selected() or bound.account_id != account.id:
+                    return
+                body.update(
+                    id=bound.id,
+                    ask=str(bound.ask),
+                    payout=str(bound.payout),
+                    spot_time=bound.spot_time,
+                    spot=str(bound.spot) if bound.spot is not None else None,
+                    start=bound.date_start,
+                    expiry=bound.date_expiry,
+                )
+            else:
+                body.update(
+                    await price(
+                        wire, spec, account or Account("", plan.currency, None, False), legacy
+                    )
+                )
         except BrokerError as exc:
             body.update(
                 state="unavailable"
@@ -365,7 +434,11 @@ async def capture_connection(
                 else "provider_rejected",
                 reason=exc.code,
             )
-        emit("quote", body)
+        at = emit("quote", body)
+        if bound and at is not None:
+            scoped[symbol, tenor, off, at] = bound
+            if len(scoped) > 128:
+                scoped.popitem(last=False)
 
     async def timer():
         next_sec = int(clock.now()) + 1
@@ -433,6 +506,8 @@ async def capture_connection(
             asyncio.create_task(c)
             for c in (timer(), refresh(), wire.closed.wait(), broken.wait(), stop.wait())
         ]
+        if agents:
+            background.append(asyncio.create_task(desk()))
         done, _ = await asyncio.wait([*background, consumer], return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()
@@ -484,6 +559,10 @@ async def capture_connection(
                 )
 
         await writer.call(terminate)
+        if missed_rounds:
+            LOG.warning(
+                "Skipped %s superseded shadow desk seconds; no forecasts backfilled.", missed_rounds
+            )
 
 
 async def run_live(
@@ -496,6 +575,7 @@ async def run_live(
     quote_budget=1,
     stop=None,
     dial=Wire.open,
+    agents=False,
 ):
     """Optional signed-in Phase 1 session. Only its authorised read/price socket is used."""
     stop = stop or asyncio.Event()
@@ -533,9 +613,15 @@ async def run_live(
                 symbols=symbols,
                 quote_budget=quote_budget,
                 account=account,
+                agents=agents,
+                price_session=session if agents else None,
                 still_selected=lambda generation=generation, account=account: (
                     not session
-                    or (session.generation == generation and session.active_id == account.id)
+                    or (
+                        session.generation == generation
+                        and session.active_id == account.id
+                        and account.currency == writer.plan.currency
+                    )
                 ),
                 stop=stop,
             )
@@ -579,6 +665,7 @@ async def live_cli(args, plan):
                 session=session,
                 symbols=args.symbol,
                 quote_budget=args.quote_budget,
+                agents=args.agents,
             )
         finally:
             if session:

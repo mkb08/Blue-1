@@ -2,6 +2,8 @@
 
 This worker answers two separate questions: **did the observed path touch the barrier?** and **was there a contemporaneous price at which that outcome had value?** A yes on the first question does not supply missing evidence for the second. The worker records predictions, matures their labels and changes future model versions. It has no order, promotion, agent-debate or deployment loop.
 
+**Phase 3 integration:** the optional `live --agents` desk reads committed decision frames and can append versioned `agent_round` receipts. See [the agent runbook](phase-3-agents.md) for its 20 roles, strict voting deadlines, account and resale checks. The default collector still has no order or LLM path.
+
 ## Reproduce a window without credentials
 
 From the repository root, with the Python 3.11+ environment in the [README](../README.md):
